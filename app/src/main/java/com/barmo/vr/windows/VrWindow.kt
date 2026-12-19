@@ -32,6 +32,7 @@ class VrWindow(
     @Volatile var sizeFactor = 1f
     @Volatile var distFactor = 1f
     @Volatile var pinned = false
+    @Volatile var following = false
     @Volatile var visible = true
     @Volatile var hovered = false
     val openedAtMs: Long = android.os.SystemClock.uptimeMillis()
@@ -52,7 +53,12 @@ class VrWindow(
 
     fun setPinUi(pinBtn: TextView?) {
         pinBtn?.text = if (pinned) " [P] " else " [ ] "
-        pinBtn?.setTextColor(if (pinned) 0xFFFFD54F.toInt() else 0xFFA0AEC0.toInt())
+        pinBtn?.setTextColor(if (pinned) 0xFFFFD54F.toInt() else 0xFFB0C4D8.toInt())
+    }
+
+    fun setFollowUi(followBtn: TextView?) {
+        followBtn?.text = if (following) " Follow " else " Place "
+        followBtn?.setTextColor(if (following) 0xFF69F0AE.toInt() else 0xFFB0C4D8.toInt())
     }
 
     /** Must be called on the UI thread. */

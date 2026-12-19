@@ -9,6 +9,7 @@ import com.barmo.vr.tracking.HeadTracker
 import com.barmo.vr.windows.VrWindow
 import com.barmo.vr.windows.WindowManagerVR
 import com.barmo.vr.windows.WindowType
+import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -80,15 +81,20 @@ class InteractionController(
         pointerMove(mapped[0], mapped[1])
     }
 
-    fun onFingertips(tx: Float, ty: Float, ix: Float, iy: Float) {
+    fun onHandLandmarks(lm: List<NormalizedLandmark>, palmCharge: Float) {
         val w = if (settings.vrMode) vpW else host.width
         val h = if (settings.vrMode) vpH else host.height
-        VrParams.mapCameraToEye(tx, ty, camW, camH, camRotDeg, w, h, mapped)
-        cursor.thumbX = mapped[0]
-        cursor.thumbY = mapped[1]
-        VrParams.mapCameraToEye(ix, iy, camW, camH, camRotDeg, w, h, mapped)
-        cursor.indexX = mapped[0]
-        cursor.indexY = mapped[1]
+        val n = minOf(lm.size, 21)
+        for (i in 0 until n) {
+            VrParams.mapCameraToEye(lm[i].x(), lm[i].y(), camW, camH, camRotDeg, w, h, mapped)
+            cursor.handPts[i * 2] = mapped[0]
+            cursor.handPts[i * 2 + 1] = mapped[1]
+        }
+        cursor.thumbX = cursor.handPts[8]
+        cursor.thumbY = cursor.handPts[9]
+        cursor.indexX = cursor.handPts[16]
+        cursor.indexY = cursor.handPts[17]
+        cursor.palmCharge = palmCharge
     }
 
     fun onPinch(down: Boolean) {
@@ -204,8 +210,10 @@ class InteractionController(
             return
         }
 
-        // Check title bar drag zone (exclude pin and close buttons).
-        val titleRightExclude = WindowManagerVR.CLOSE_W + if (h.win.type != WindowType.DOCK) WindowManagerVR.PIN_W else 0
+        // Check title bar drag zone (exclude depth, follow, pin, and close buttons).
+        val titleRightExclude = WindowManagerVR.CLOSE_W + if (h.win.type != WindowType.DOCK) {
+            WindowManagerVR.PIN_W + WindowManagerVR.FOLLOW_W + WindowManagerVR.DEPTH_W * 2
+        } else 0
         if (h.ly < WindowManagerVR.TITLE_H && h.lx < h.win.widthPx - titleRightExclude) {
             if (!h.win.pinned) {
                 rayScene(dir)

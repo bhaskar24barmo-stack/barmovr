@@ -14,6 +14,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Surface
+import kotlin.math.atan2
+import kotlin.math.hypot
 import androidx.camera.core.Preview
 import androidx.core.content.ContextCompat
 import com.barmo.vr.gestures.CursorState
@@ -75,6 +77,7 @@ class VrRenderer(
     private var oesTex = 0
     private var cursorTex = 0
     private var glowTex = 0
+    private var beamTex = 0
     private var fbo = 0
     private var fboTex = 0
     private var width = 1
@@ -99,8 +102,8 @@ class VrRenderer(
 
     fun invalidateProvider() { surfaceProvider = null }
 
-    /** Total 90-degree-aligned camera rotation combining negated CameraX transform info + manual offset. */
-    fun effectiveCamRotation(): Int = (((-autoCamRotDeg + settings.cameraRotation) % 360) + 360) % 360
+    /** Total 90-degree-aligned camera rotation combining CameraX transform info + manual offset. */
+    fun effectiveCamRotation(): Int = (((autoCamRotDeg + settings.cameraRotation) % 360) + 360) % 360
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         surfaceProvider = null
@@ -152,6 +155,14 @@ class VrRenderer(
         }
         glowTex = newTexture(gBmp)
         gBmp.recycle()
+
+        // Crisp glowing capsule beam for 21-bone cyber-glove rendering
+        val bBmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        val bc = Canvas(bBmp)
+        val bp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+        bc.drawRoundRect(0f, 3f, 16f, 13f, 4f, 4f, bp)
+        beamTex = newTexture(bBmp)
+        bBmp.recycle()
 
         panelTex.clear()
         hwWinIds.clear()
@@ -337,12 +348,35 @@ class VrRenderer(
             }
         }
 
-        // Cool hand-tracking visual effects: thumb & index fingertip orbs + pinch burst ring
+        // Full 21-bone cyber-glove hand skeleton + fingertip orbs + pinch ripple in 3D stereo
         if (cursor.handVisible) {
             val eyeX = tmp[12]
             val t = cursor.dist
-            drawHeadLockedQuad(eyeX, cursor.thumbX * 2f - 1f, 1f - cursor.thumbY * 2f, t, 0.042f * t, glowTex, floatArrayOf(0.25f, 0.85f, 1f, 0.85f))
-            drawHeadLockedQuad(eyeX, cursor.indexX * 2f - 1f, 1f - cursor.indexY * 2f, t, 0.042f * t, glowTex, floatArrayOf(0.35f, 1f, 0.75f, 0.85f))
+            val pts = cursor.handPts
+            val boneColor = if (cursor.pressed) floatArrayOf(1f, 0.85f, 0.3f, 0.9f) else floatArrayOf(0.28f, 0.78f, 1f, 0.75f)
+            for ((a, b) in CursorState.BONES) {
+                drawHeadLockedBeam(
+                    eyeX,
+                    pts[a * 2] * 2f - 1f, 1f - pts[a * 2 + 1] * 2f,
+                    pts[b * 2] * 2f - 1f, 1f - pts[b * 2 + 1] * 2f,
+                    t, 0.008f * t, boneColor,
+                )
+            }
+            for (i in 0 until 21) {
+                val isTip = i == 4 || i == 8 || i == 12 || i == 16 || i == 20
+                val col = when {
+                    cursor.pressed && (i == 4 || i == 8) -> floatArrayOf(1f, 0.9f, 0.3f, 0.95f)
+                    isTip -> floatArrayOf(0.4f, 1f, 0.68f, 0.9f)
+                    else -> floatArrayOf(0.45f, 0.88f, 1f, 0.7f)
+                }
+                drawHeadLockedQuad(eyeX, pts[i * 2] * 2f - 1f, 1f - pts[i * 2 + 1] * 2f, t, (if (isTip) 0.032f else 0.018f) * t, glowTex, col)
+            }
+
+            if (cursor.palmCharge > 0.05f) {
+                val px = pts[18] * 2f - 1f
+                val py = 1f - pts[19] * 2f
+                drawHeadLockedQuad(eyeX, px, py, t, (0.04f + 0.08f * cursor.palmCharge) * t, cursorTex, floatArrayOf(0.4f, 1f, 0.68f, cursor.palmCharge))
+            }
 
             val burstAge = nowMs - cursor.pinchBurstMs
             if (cursor.pinchBurstMs > 0L && burstAge in 0L..320L) {
@@ -367,6 +401,29 @@ class VrRenderer(
             tint[3] = 1f
             drawHeadLockedQuad(eyeX, cursor.ndcX, cursor.ndcY, t, size, cursorTex, tint)
         }
+    }
+
+    private fun drawHeadLockedBeam(eyeX: Float, ax: Float, ay: Float, bx: Float, by: Float, t: Float, thickness: Float, color: FloatArray) {
+        val p1 = FloatArray(3)
+        val p2 = FloatArray(3)
+        VrParams.dirHead(ax, ay, p1)
+        VrParams.dirHead(bx, by, p2)
+        val mx = (p1[0] + p2[0]) * 0.5f * t
+        val my = (p1[1] + p2[1]) * 0.5f * t
+        val mz = (p1[2] + p2[2]) * 0.5f * t
+        val dx = (p2[0] - p1[0]) * t
+        val dy = (p2[1] - p1[1]) * t
+        val len = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1e-4f)
+        val angleDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+        Matrix.setIdentityM(tmp2, 0)
+        Matrix.translateM(tmp2, 0, eyeX, 0f, 0f)
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, mx, my, mz)
+        Matrix.rotateM(model, 0, angleDeg, 0f, 0f, 1f)
+        Matrix.scaleM(model, 0, len, thickness, 1f)
+        Matrix.multiplyMM(mvp, 0, tmp2, 0, model, 0)
+        Matrix.multiplyMM(tmp2, 0, proj, 0, mvp, 0)
+        drawQuad(texProg, GLES20.GL_TEXTURE_2D, beamTex, tmp2, flipV, color)
     }
 
     private fun drawHeadLockedQuad(eyeX: Float, ndcX: Float, ndcY: Float, t: Float, size: Float, tex: Int, color: FloatArray) {

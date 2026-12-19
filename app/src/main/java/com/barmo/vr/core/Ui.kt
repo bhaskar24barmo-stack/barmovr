@@ -10,20 +10,30 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** Tiny programmatic UI kit. All sizes are in raw pixels so windows look the same in 2D and VR mode. */
+/** Glassmorphic programmatic UI kit. Raw pixel sizes keep 2D and VR layouts identical. */
 object Ui {
-    val BG = 0xF0141C26.toInt()
-    val BG_LIGHT = 0xFF223040.toInt()
-    val ACCENT = 0xFF4FC3F7.toInt()
+    val BG = 0xB80E1826.toInt()          // Frosted dark glass
+    val BG_LIGHT = 0xCC1B2B3F.toInt()    // Glass header / button fill
+    val ACCENT = 0xFF6AE2FF.toInt()      // Crisp cyan-ice rim
+    val ACCENT_SOFT = 0x8858C8F6.toInt()
     val TEXT = 0xFFFFFFFF.toInt()
-    val MUTED = 0xFFA0AEC0.toInt()
-    val FIELD = 0xFF0C1218.toInt()
+    val MUTED = 0xFFB0C4D8.toInt()
+    val FIELD = 0xCC09111B.toInt()
 
-    fun rounded(color: Int, radius: Float = 14f, stroke: Int = 0): GradientDrawable =
+    fun rounded(color: Int, radius: Float = 16f, stroke: Int = 0): GradientDrawable =
         GradientDrawable().apply {
             setColor(color)
             cornerRadius = radius
             if (stroke != 0) setStroke(2, stroke)
+        }
+
+    fun glassPanel(radius: Float = 20f): GradientDrawable =
+        GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(0xCC16263A.toInt(), 0xB00B1420.toInt()),
+        ).apply {
+            cornerRadius = radius
+            setStroke(2, ACCENT_SOFT)
         }
 
     fun label(ctx: Context, s: String, size: Float = 24f, color: Int = TEXT, bold: Boolean = false): TextView =
@@ -40,7 +50,7 @@ object Ui {
             isAllCaps = false
             setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
             setTextColor(TEXT)
-            background = rounded(BG_LIGHT, 12f, ACCENT)
+            background = rounded(BG_LIGHT, 14f, ACCENT_SOFT)
             minHeight = 0
             minimumHeight = 0
             minWidth = 0
@@ -55,7 +65,7 @@ object Ui {
             setHintTextColor(MUTED)
             setTextColor(TEXT)
             setTextSize(TypedValue.COMPLEX_UNIT_PX, 24f)
-            background = rounded(FIELD, 10f, MUTED)
+            background = rounded(FIELD, 12f, ACCENT_SOFT)
             setPadding(14, 8, 14, 8)
             setSingleLine()
             setShowSoftInputOnFocus(false) // our own virtual keyboard is used instead

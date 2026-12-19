@@ -79,18 +79,52 @@ class WindowManagerVR(
         val content = createContent(type, arg)
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = Ui.rounded(Ui.BG, 18f, Ui.ACCENT)
+            background = Ui.glassPanel(20f)
         }
         val titleBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(18, 0, 6, 0)
-            background = Ui.rounded(Ui.BG_LIGHT, 18f)
+            background = Ui.rounded(Ui.BG_LIGHT, 20f, Ui.ACCENT_SOFT)
         }
         val titleView = Ui.label(ctx, type.title, 24f, Ui.ACCENT, true).apply { maxLines = 1 }
         titleBar.addView(titleView, LinearLayout.LayoutParams(0, Ui.MATCH, 1f).apply { gravity = Gravity.CENTER_VERTICAL })
 
         var created: VrWindow? = null
+        val nearBtn = if (type != WindowType.DOCK) {
+            Ui.label(ctx, " − ", 26f, Ui.MUTED).apply {
+                gravity = Gravity.CENTER
+                isClickable = true
+                setOnClickListener {
+                    created?.let { w -> w.distFactor = (w.distFactor - 0.15f).coerceIn(0.55f, 2.0f) }
+                }
+            }.also { titleBar.addView(it, LinearLayout.LayoutParams(DEPTH_W, Ui.MATCH)) }
+        } else null
+        val farBtn = if (type != WindowType.DOCK) {
+            Ui.label(ctx, " + ", 26f, Ui.MUTED).apply {
+                gravity = Gravity.CENTER
+                isClickable = true
+                setOnClickListener {
+                    created?.let { w -> w.distFactor = (w.distFactor + 0.15f).coerceIn(0.55f, 2.0f) }
+                }
+            }.also { titleBar.addView(it, LinearLayout.LayoutParams(DEPTH_W, Ui.MATCH)) }
+        } else null
+        var followBtnRef: android.widget.TextView? = null
+        var pinBtnRef: android.widget.TextView? = null
+        if (type != WindowType.DOCK) {
+            followBtnRef = Ui.label(ctx, " Place ", 20f, Ui.MUTED).apply {
+                gravity = Gravity.CENTER
+                isClickable = true
+                setOnClickListener {
+                    created?.let { w ->
+                        w.following = !w.following
+                        if (w.following) w.pinned = false
+                        w.setFollowUi(this)
+                        w.setPinUi(pinBtnRef)
+                    }
+                }
+            }.also { titleBar.addView(it, LinearLayout.LayoutParams(FOLLOW_W, Ui.MATCH)) }
+        }
         val pinBtn = if (type != WindowType.DOCK) {
             Ui.label(ctx, " [ ] ", 22f, Ui.MUTED).apply {
                 gravity = Gravity.CENTER
@@ -98,10 +132,15 @@ class WindowManagerVR(
                 setOnClickListener {
                     created?.let { w ->
                         w.pinned = !w.pinned
+                        if (w.pinned) w.following = false
                         w.setPinUi(this)
+                        w.setFollowUi(followBtnRef)
                     }
                 }
-            }.also { titleBar.addView(it, LinearLayout.LayoutParams(PIN_W, Ui.MATCH)) }
+            }.also {
+                pinBtnRef = it
+                titleBar.addView(it, LinearLayout.LayoutParams(PIN_W, Ui.MATCH))
+            }
         } else null
 
         val closeBtn = Ui.label(ctx, "  ✕  ", 30f).apply {
@@ -169,6 +208,7 @@ class WindowManagerVR(
         distFactor?.let { win.distFactor = it.coerceIn(0.6f, 2.0f) }
         pinned?.let { win.pinned = it }
         win.setPinUi(pinBtn)
+        win.setFollowUi(followBtnRef)
 
         // 2D drag by title bar (also used by synthetic hand events in 2D mode)
         var dx = 0f
@@ -254,6 +294,19 @@ class WindowManagerVR(
         if (vrMode) { handler.removeCallbacks(painter); handler.post(painter) }
     }
 
+    fun updateFollowWindows() {
+        if (!vrMode) return
+        val (lookYaw, lookPitch) = lookYawPitchProvider()
+        for (w in windows) {
+            if (!w.following || w.pinned) continue
+            var dy = lookYaw - w.yaw
+            while (dy > 180f) dy -= 360f
+            while (dy < -180f) dy += 360f
+            w.yaw += dy * 0.14f
+            w.pitch += (lookPitch.coerceIn(-45f, 45f) - w.pitch) * 0.14f
+        }
+    }
+
     fun destroy() {
         handler.removeCallbacks(painter)
         for (w in windows.toList()) close(w)
@@ -263,6 +316,8 @@ class WindowManagerVR(
         const val TITLE_H = 56
         const val CLOSE_W = 110
         const val PIN_W = 86
+        const val FOLLOW_W = 96
+        const val DEPTH_W = 54
         const val RESIZE_H = 30
         const val RESIZE_W = 72
         const val MAX_WINDOWS = 8

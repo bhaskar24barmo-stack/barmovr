@@ -30,6 +30,7 @@ import com.barmo.vr.core.DeviceCapabilities
 import com.barmo.vr.core.PerformanceMode
 import com.barmo.vr.gestures.CursorState
 import com.barmo.vr.gestures.GestureEngine
+import com.barmo.vr.gestures.HandOverlayView
 import com.barmo.vr.gestures.InteractionController
 import com.barmo.vr.rendering.VrRenderer
 import com.barmo.vr.screen.ScreenCaptureService
@@ -53,6 +54,7 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
     private lateinit var host: FrameLayout
     private lateinit var touchLayer: View
     private lateinit var cursorView: View
+    private lateinit var handOverlay: HandOverlayView
     private lateinit var hud: TextView
     private lateinit var permissionPanel: View
     private lateinit var permissionMessage: TextView
@@ -103,9 +105,11 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
             interaction.camRotDeg = if (settings.vrMode) renderer.effectiveCamRotation() else 0
             interaction.vpW = renderer.eyeW
             interaction.vpH = renderer.viewH
+            wm.updateFollowWindows()
             interaction.tick()
-            if (++ticks % 30 == 0 && !settings.vrMode) {
-                refreshHud()
+            if (!settings.vrMode) {
+                handOverlay.invalidate()
+                if (++ticks % 30 == 0) refreshHud()
             }
             handler.postDelayed(this, 33)
         }
@@ -122,6 +126,7 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
         host = findViewById(R.id.windowHost)
         touchLayer = findViewById(R.id.vrTouchLayer)
         cursorView = findViewById(R.id.cursorView)
+        handOverlay = findViewById(R.id.handOverlay)
         hud = findViewById(R.id.hud)
         permissionPanel = findViewById(R.id.permissionPanel)
         permissionMessage = findViewById(R.id.permissionMessage)
@@ -135,6 +140,7 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
         camera = CameraController(this, this, this)
         wm = WindowManagerVR(this, host, services, this) { head.lookYawPitch() }
         val cursor = CursorState()
+        handOverlay.cursor = cursor
         interaction = InteractionController(host, wm, head, settings, cursor, cursorView)
         gestures = GestureEngine(this)
         hand = HandTracker(this) { hands ->
@@ -328,6 +334,7 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
         previewView.visibility = if (vr) View.GONE else View.VISIBLE
         glView.visibility = if (vr) View.VISIBLE else View.GONE
         touchLayer.visibility = if (vr) View.VISIBLE else View.GONE
+        handOverlay.visibility = if (vr) View.GONE else View.VISIBLE
         hud.visibility = if (vr) View.GONE else View.VISIBLE
         cursorView.visibility = View.GONE
         wm.setVrMode(vr, settings.lowPerformance)
@@ -345,13 +352,15 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
 
     override fun toggleVr() {
         settings.vrMode = !settings.vrMode
-        renderer.invalidateProvider()
         camera.stop()
         applyModeViews()
         if (settings.vrMode) {
-            handler.postDelayed({ head.recenter() }, 700) // VR camera restarts from the GL surface callback
+            if (renderer.surfaceProvider != null) {
+                glView.post { if (resumed && settings.vrMode) startCamera() }
+            }
+            handler.postDelayed({ head.recenter() }, 700)
         } else {
-            startCamera()
+            previewView.post { if (resumed && !settings.vrMode) startCamera() }
         }
     }
 
@@ -384,7 +393,8 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
     // ---- GestureEngine.Listener ------------------------------------------------------------------
 
     override fun onHand(nx: Float, ny: Float) = interaction.onHandMove(nx, ny)
-    override fun onFingertips(tx: Float, ty: Float, ix: Float, iy: Float) = interaction.onFingertips(tx, ty, ix, iy)
+    override fun onHandLandmarks(lm: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>, palmCharge: Float) =
+        interaction.onHandLandmarks(lm, palmCharge)
     override fun onPinch(down: Boolean) = interaction.onPinch(down)
     override fun onHandLost() = interaction.onHandLost()
     override fun onMenuGesture() = wm.toggle(WindowType.DOCK)

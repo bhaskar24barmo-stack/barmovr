@@ -58,12 +58,9 @@ class HeadTracker(ctx: Context) : SensorEventListener {
         SensorManager.getRotationMatrixFromVector(r, v)
         @Suppress("DEPRECATION")
         val rotation = wmgr.defaultDisplay.rotation
-        // Map physical device axes to landscape/portrait screen axes:
-        // ROTATION_90 (phone turned 90° CCW, top points LEFT): screen +X = -Y_dev, screen +Y = +X_dev
-        // ROTATION_270 (phone turned 90° CW, top points RIGHT): screen +X = +Y_dev, screen +Y = -X_dev
         when (rotation) {
-            Surface.ROTATION_90 -> SensorManager.remapCoordinateSystem(r, SensorManager.AXIS_MINUS_Y, SensorManager.AXIS_X, r2)
-            Surface.ROTATION_270 -> SensorManager.remapCoordinateSystem(r, SensorManager.AXIS_Y, SensorManager.AXIS_MINUS_X, r2)
+            Surface.ROTATION_90 -> SensorManager.remapCoordinateSystem(r, SensorManager.AXIS_Y, SensorManager.AXIS_MINUS_X, r2)
+            Surface.ROTATION_270 -> SensorManager.remapCoordinateSystem(r, SensorManager.AXIS_MINUS_Y, SensorManager.AXIS_X, r2)
             Surface.ROTATION_180 -> SensorManager.remapCoordinateSystem(r, SensorManager.AXIS_MINUS_X, SensorManager.AXIS_MINUS_Y, r2)
             else -> System.arraycopy(r, 0, r2, 0, 16)
         }

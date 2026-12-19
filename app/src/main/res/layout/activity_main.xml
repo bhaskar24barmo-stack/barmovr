@@ -31,6 +31,12 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
+    <!-- Hand cyber-glove skeleton in 2D mode -->
+    <com.barmo.vr.gestures.HandOverlayView
+        android:id="@+id/handOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
     <!-- Hand cursor in 2D mode -->
     <View
         android:id="@+id/cursorView"
