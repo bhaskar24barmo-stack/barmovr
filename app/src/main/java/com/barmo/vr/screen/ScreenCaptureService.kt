@@ -39,8 +39,12 @@ class ScreenCaptureService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val code = intent?.getIntExtra(EXTRA_CODE, 0) ?: 0
-        @Suppress("DEPRECATION")
-        val data = intent?.getParcelableExtra<Intent>(EXTRA_DATA)
+        val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra<Intent>(EXTRA_DATA)
+        }
         if (data == null) {
             stopSelf()
             return START_NOT_STICKY
@@ -71,6 +75,10 @@ class ScreenCaptureService : Service() {
         val handler = Handler(t.looper)
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val proj = mpm.getMediaProjection(code, data)
+        if (proj == null) {
+            stopSelf()
+            return
+        }
         projection = proj
         proj.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() { stopSelf() }
@@ -79,8 +87,8 @@ class ScreenCaptureService : Service() {
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
         (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(dm)
-        val w = ((dm.widthPixels * 0.5f).toInt()) and 1.inv()
-        val h = ((dm.heightPixels * 0.5f).toInt()) and 1.inv()
+        val w = (((dm.widthPixels * 0.5f).toInt()) and 1.inv()).coerceAtLeast(2)
+        val h = (((dm.heightPixels * 0.5f).toInt()) and 1.inv()).coerceAtLeast(2)
 
         val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
         reader = r
@@ -96,12 +104,25 @@ class ScreenCaptureService : Service() {
                 if (now - lastFrame < 100) return@setOnImageAvailableListener
                 lastFrame = now
                 val plane = img.planes[0]
-                val rowPixels = plane.rowStride / plane.pixelStride
-                val full = Bitmap.createBitmap(rowPixels, h, Bitmap.Config.ARGB_8888)
-                full.copyPixelsFromBuffer(plane.buffer)
-                val bmp = if (rowPixels != w) Bitmap.createBitmap(full, 0, 0, w, h) else full
-                mainHandler.post { frameListener?.invoke(bmp) }
-            } catch (e: Exception) {
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * w
+                val paddedW = w + rowPadding / pixelStride
+                val bmp = Bitmap.createBitmap(paddedW, h, Bitmap.Config.ARGB_8888)
+                if (buffer.remaining() >= rowStride * h) {
+                    bmp.copyPixelsFromBuffer(buffer)
+                } else {
+                    // Some devices omit trailing padding on the last row; copy safely row by row.
+                    val bytes = ByteArray(rowStride * h)
+                    buffer.get(bytes, 0, minOf(buffer.remaining(), bytes.size))
+                    bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(bytes))
+                }
+                val cropped = if (paddedW != w) {
+                    Bitmap.createBitmap(bmp, 0, 0, w, h).also { bmp.recycle() }
+                } else bmp
+                mainHandler.post { frameListener?.invoke(cropped) }
+            } catch (_: Exception) {
                 // skip a malformed frame
             } finally {
                 img.close()

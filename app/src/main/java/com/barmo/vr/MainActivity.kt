@@ -7,11 +7,12 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.opengl.GLSurfaceView
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
-import android.view.Surface
 import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
@@ -69,6 +70,9 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
     private var panelAction: () -> Unit = {}
     private var handInitDone = false
     private var resumed = false
+    private var lastCameraMsg = ""
+    private var thermalLevel = 0
+    private var thermalListener: Any? = null
 
     private val perf: PerformanceMode get() = if (settings.lowPerformance) PerformanceMode.LOW else PerformanceMode.STANDARD
 
@@ -87,13 +91,22 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
                 ContextCompat.startForegroundService(this, i)
                 wm.open(WindowType.SCREEN)
             } else {
-                hud.text = "Screen capture was not allowed"
+                updateHud("Screen capture was not allowed")
             }
         }
 
     private val ticker = object : Runnable {
+        private var ticks = 0
         override fun run() {
+            interaction.camW = if (settings.vrMode) renderer.camW else hand.lastImageW
+            interaction.camH = if (settings.vrMode) renderer.camH else hand.lastImageH
+            interaction.camRotDeg = if (settings.vrMode) renderer.effectiveCamRotation() else 0
+            interaction.vpW = renderer.eyeW
+            interaction.vpH = renderer.viewH
             interaction.tick()
+            if (++ticks % 30 == 0 && !settings.vrMode) {
+                refreshHud()
+            }
             handler.postDelayed(this, 33)
         }
     }
@@ -120,12 +133,12 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
 
         head = HeadTracker(this)
         camera = CameraController(this, this, this)
-        wm = WindowManagerVR(this, host, services, this)
+        wm = WindowManagerVR(this, host, services, this) { head.lookYawPitch() }
         val cursor = CursorState()
         interaction = InteractionController(host, wm, head, settings, cursor, cursorView)
         gestures = GestureEngine(this)
-        hand = HandTracker(this) { lm ->
-            handler.post { if (lm == null) gestures.lost() else gestures.process(lm) }
+        hand = HandTracker(this) { hands ->
+            handler.post { if (hands.isEmpty()) gestures.lost() else gestures.process(hands) }
         }
 
         renderer = VrRenderer(
@@ -143,6 +156,7 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
             if (!settings.vrMode && s == PreviewView.StreamState.STREAMING) camera.reportStreaming()
         }
 
+        registerThermalListener()
         wm.open(WindowType.DOCK)
         applyModeViews()
         enterImmersive()
@@ -173,6 +187,7 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
     }
 
     override fun onDestroy() {
+        unregisterThermalListener()
         wm.destroy()
         hand.release()
         camera.release()
@@ -186,6 +201,54 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
         if (hasFocus) enterImmersive()
     }
 
+    // ---- thermal throttling --------------------------------------------------------------------
+
+    private fun registerThermalListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        val listener = PowerManager.OnThermalStatusChangedListener { status ->
+            handler.post { applyThermalStatus(status) }
+        }
+        pm.addThermalStatusListener(listener)
+        thermalListener = listener
+        applyThermalStatus(pm.currentThermalStatus)
+    }
+
+    private fun unregisterThermalListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val l = thermalListener as? PowerManager.OnThermalStatusChangedListener ?: return
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        pm.removeThermalStatusListener(l)
+        thermalListener = null
+    }
+
+    private fun applyThermalStatus(status: Int) {
+        thermalLevel = status
+        val mult = when {
+            status >= PowerManager.THERMAL_STATUS_SEVERE -> 3.0f
+            status >= PowerManager.THERMAL_STATUS_MODERATE -> 2.0f
+            status >= PowerManager.THERMAL_STATUS_LIGHT -> 1.3f
+            else -> 1.0f
+        }
+        hand.thermalMultiplier = mult
+        wm.thermalMultiplier = mult
+        refreshHud()
+    }
+
+    private fun updateHud(msg: String) {
+        lastCameraMsg = msg
+        refreshHud()
+    }
+
+    private fun refreshHud() {
+        val extras = buildList {
+            if (hand.ready && hand.lastLatencyMs > 0) add("hand ${hand.lastLatencyMs}ms")
+            if (settings.vrMode && renderer.fps > 0f) add("${renderer.fps.toInt()} fps")
+            if (thermalLevel >= PowerManager.THERMAL_STATUS_MODERATE) add("THERMAL THROTTLE")
+        }
+        hud.text = if (extras.isEmpty()) lastCameraMsg else "$lastCameraMsg • ${extras.joinToString(" • ")}"
+    }
+
     // ---- camera / permissions ------------------------------------------------------------------
 
     private fun hasCameraPermission() =
@@ -195,20 +258,24 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
         if (!hasCameraPermission()) { showPermissionRationale(); return }
         permissionPanel.visibility = View.GONE
         if (handInitDone) { startCamera(); return }
-        hud.text = "Loading hand tracking…"
+        updateHud("Loading hand tracking…")
         services.io.execute {
             val ok = hand.init()
             services.main.post {
                 handInitDone = true
-                if (!ok) hud.text = hand.error ?: "Hand tracking unavailable"
+                if (!ok) updateHud(hand.error ?: "Hand tracking unavailable")
                 startCamera()
             }
         }
     }
 
     private fun displayRotation(): Int {
-        @Suppress("DEPRECATION")
-        return windowManager.defaultDisplay.rotation
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display?.rotation ?: android.view.Surface.ROTATION_90
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.rotation
+        }
     }
 
     private fun startCamera() {
@@ -225,7 +292,7 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
         permissionButton.setText(R.string.grant_permission)
         panelAction = { permissionLauncher.launch(Manifest.permission.CAMERA) }
         permissionPanel.visibility = View.VISIBLE
-        hud.text = "Waiting for camera permission"
+        updateHud("Waiting for camera permission")
     }
 
     private fun showPermissionDenied() {
@@ -241,11 +308,11 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
             panelAction = { permissionLauncher.launch(Manifest.permission.CAMERA) }
         }
         permissionPanel.visibility = View.VISIBLE
-        hud.text = "Camera permission denied"
+        updateHud("Camera permission denied")
     }
 
     override fun onCameraState(state: CameraController.State, message: String) {
-        hud.text = message
+        updateHud(message)
         if (state == CameraController.State.ERROR) {
             permissionMessage.text = message
             permissionButton.text = "Retry camera"
@@ -311,7 +378,8 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
     override fun capabilitiesSummary(): String =
         DeviceCapabilities.detect(this).summary() +
             "\nHead tracking: ${if (head.available) "yes" else "NO (view is head-locked)"}" +
-            "\nHand tracking: ${if (hand.ready) "ready" else "unavailable"}"
+            "\nHand tracking: ${if (hand.ready) "ready (lat ${hand.lastLatencyMs}ms)" else "unavailable"}" +
+            if (settings.vrMode) "\nStereo FPS: ${"%.1f".format(renderer.fps)} • Cam rot: ${renderer.effectiveCamRotation()}°" else ""
 
     // ---- GestureEngine.Listener ------------------------------------------------------------------
 
@@ -319,4 +387,5 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
     override fun onPinch(down: Boolean) = interaction.onPinch(down)
     override fun onHandLost() = interaction.onHandLost()
     override fun onMenuGesture() = wm.toggle(WindowType.DOCK)
+    override fun onTwoHandScale(factor: Float) = interaction.onTwoHandScale(factor)
 }

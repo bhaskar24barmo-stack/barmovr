@@ -8,6 +8,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -18,13 +19,14 @@ import android.widget.ProgressBar
 import com.barmo.vr.core.Ui
 import com.barmo.vr.windows.WindowContent
 
-/** A browser window built on Android WebView, with an external-browser fallback. */
+/** A browser window built on Android WebView, with desktop-UA toggle and external-browser fallback. */
 class BrowserContent(private val ctx: Context, startUrl: String) : WindowContent() {
     private val root = Ui.col(ctx)
     override val view: View get() = root
 
     private var web: WebView? = null
     private var defaultUa = ""
+    private var forceDesktop = false
     private val urlEdit = Ui.edit(ctx, "Search or type a URL")
     private val progress = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
     private val status = Ui.label(ctx, "", 20f, 0xFFFFB74D.toInt()).apply { visibility = View.GONE; setPadding(10, 4, 10, 4) }
@@ -45,6 +47,17 @@ class BrowserContent(private val ctx: Context, startUrl: String) : WindowContent
         }
         bar.addView(urlEdit, Ui.lp(0, 56, 1f, 2))
         bar.addView(Ui.button(ctx, "Go", 24f) { navigate(urlEdit.text.toString()) }, Ui.lp(Ui.WRAP, 56, 0f, 2))
+        val uaBtn = Ui.button(ctx, "Mob", 20f) {}
+        uaBtn.setOnClickListener {
+            forceDesktop = !forceDesktop
+            uaBtn.text = if (forceDesktop) "Desk" else "Mob"
+            web?.let { w ->
+                val cur = w.url ?: return@let
+                w.settings.userAgentString = uaFor(Uri.parse(cur).host.orEmpty())
+                w.reload()
+            }
+        }
+        bar.addView(uaBtn, Ui.lp(Ui.WRAP, 56, 0f, 2))
         bar.addView(Ui.button(ctx, "↗", 24f) { openExternal(web?.url ?: urlEdit.text.toString()) }, Ui.lp(Ui.WRAP, 56, 0f, 2))
         root.addView(bar, Ui.lp(Ui.MATCH, Ui.WRAP))
         root.addView(progress, Ui.lp(Ui.MATCH, 8))
@@ -56,7 +69,7 @@ class BrowserContent(private val ctx: Context, startUrl: String) : WindowContent
 
         val shortcuts = Ui.row(ctx).apply { setPadding(6, 4, 6, 4) }
         for ((name, url) in SHORTCUTS) {
-            shortcuts.addView(Ui.button(ctx, name, 22f) { load(url) }, Ui.lp(0, 52, 1f, 2))
+            shortcuts.addView(Ui.button(ctx, name, 22f) { load(url) }, Ui.lp(0, 54, 1f, 2))
         }
         root.addView(shortcuts, Ui.lp(Ui.MATCH, Ui.WRAP))
 
@@ -75,13 +88,23 @@ class BrowserContent(private val ctx: Context, startUrl: String) : WindowContent
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
+        try {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(w, true)
+        } catch (_: Exception) {}
+
         defaultUa = w.settings.userAgentString
         w.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val u = request.url
                 val scheme = u.scheme ?: ""
                 if (scheme == "http" || scheme == "https") {
-                    val desired = uaFor(u.host.orEmpty())
+                    val host = u.host.orEmpty()
+                    if (host.contains("accounts.google.com")) {
+                        showStatus("Google often blocks sign-in in embedded WebViews. Tap ↗ to sign in via Chrome (cookies aren't shared).")
+                    }
+                    val desired = uaFor(host)
                     if (view.settings.userAgentString != desired) {
                         view.settings.userAgentString = desired
                         view.loadUrl(u.toString())
@@ -103,7 +126,7 @@ class BrowserContent(private val ctx: Context, startUrl: String) : WindowContent
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 urlEdit.setText(url)
                 progress.visibility = View.VISIBLE
-                status.visibility = View.GONE
+                if (!url.contains("accounts.google.com")) status.visibility = View.GONE
             }
 
             override fun onPageFinished(view: WebView, url: String) {
@@ -127,7 +150,7 @@ class BrowserContent(private val ctx: Context, startUrl: String) : WindowContent
         }
     }
 
-    private fun uaFor(host: String) = if (host.contains("whatsapp.com")) DESKTOP_UA else defaultUa
+    private fun uaFor(host: String) = if (forceDesktop || host.contains("whatsapp.com")) DESKTOP_UA else defaultUa
 
     private fun showStatus(msg: String) {
         status.text = msg

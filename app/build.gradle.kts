@@ -1,5 +1,5 @@
+import java.net.URI
 import java.util.Properties
-import java.net.URL
 
 plugins {
     id("com.android.application")
@@ -75,6 +75,8 @@ dependencies {
     val room = "2.6.1"
     implementation("androidx.room:room-runtime:$room")
     ksp("androidx.room:room-compiler:$room")
+
+    testImplementation("junit:junit:4.13.2")
 }
 
 // Downloads the MediaPipe hand model once (needs internet at build time).
@@ -87,8 +89,8 @@ tasks.register("downloadHandModel") {
     doLast {
         try {
             handModel.parentFile.mkdirs()
-            URL("https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task")
-                .openStream().use { input -> handModel.outputStream().use { out -> input.copyTo(out) } }
+            URI("https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task")
+                .toURL().openStream().use { input -> handModel.outputStream().use { out -> input.copyTo(out) } }
             logger.lifecycle("Downloaded hand_landmarker.task (${handModel.length()} bytes)")
         } catch (e: Exception) {
             handModel.delete()

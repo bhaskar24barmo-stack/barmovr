@@ -12,12 +12,14 @@ import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Surface
 import androidx.camera.core.Preview
 import androidx.core.content.ContextCompat
 import com.barmo.vr.gestures.CursorState
 import com.barmo.vr.settings.BarmoSettings
 import com.barmo.vr.tracking.HeadTracker
+import com.barmo.vr.windows.VrWindow
 import com.barmo.vr.windows.WindowManagerVR
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -29,7 +31,8 @@ import javax.microedition.khronos.opengles.GL10
 /**
  * Stereoscopic renderer. Each frame, for the left and right eye it draws:
  *   1. the camera passthrough (full-eye quad),
- *   2. every virtual window as a textured panel placed in 3D around the user,
+ *   2. every virtual window as a textured panel placed in 3D around the user
+ *      (software Bitmap 2D texture, OR zero-copy OES SurfaceTexture for hardware WebView windows),
  *   3. a cursor,
  * then applies barrel distortion to compensate for simple plastic VR lenses.
  */
@@ -45,13 +48,25 @@ class VrRenderer(
 
     @Volatile var surfaceProvider: Preview.SurfaceProvider? = null
         private set
+    @Volatile var camW = 1280
+        private set
+    @Volatile var camH = 720
+        private set
+    @Volatile var eyeW = 1
+        private set
+    @Volatile var viewH = 1
+        private set
+    @Volatile var autoCamRotDeg = 0
+        private set
+    @Volatile var fps = 0f
+        private set
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val frameAvailable = AtomicBoolean(false)
     private var surfaceTexture: SurfaceTexture? = null
-    @Volatile private var camW = 1280
-    @Volatile private var camH = 720
     private var gotFrame = false
+    private var frameCount = 0
+    private var fpsStartMs = 0L
 
     private lateinit var oesProg: GlProgram
     private lateinit var texProg: GlProgram
@@ -63,9 +78,9 @@ class VrRenderer(
     private var fboTex = 0
     private var width = 1
     private var height = 1
-    private var eyeW = 1
 
     private val panelTex = HashMap<Int, Int>()
+    private val hwWinIds = HashSet<Int>()
     private val stm = FloatArray(16)
     private val bgTexMat = FloatArray(16)
     private val flipV = FloatArray(16)
@@ -82,6 +97,9 @@ class VrRenderer(
     private val dir3 = FloatArray(3)
 
     fun invalidateProvider() { surfaceProvider = null }
+
+    /** Total camera rotation in degrees combining CameraX transform info + manual user offset. */
+    fun effectiveCamRotation(): Int = (autoCamRotDeg + settings.cameraRotation) % 360
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         surfaceProvider = null
@@ -110,10 +128,7 @@ class VrRenderer(
         GLES20.glGenTextures(1, t, 0)
         oesTex = t[0]
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        setTexParams(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
 
         // Cursor ring texture
         val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
@@ -126,7 +141,18 @@ class VrRenderer(
         bmp.recycle()
 
         panelTex.clear()
+        hwWinIds.clear()
+        // EGL context was recreated; tell any existing hardware windows to rebind to new OES textures on next draw.
+        for (w in wm.windows) {
+            if (w.prefersHardwareSurface) {
+                w.hwOesTex = 0
+                w.hwSurfaceTexture = null
+                w.hwSurface = null
+            }
+        }
         fbo = 0; fboTex = 0
+        fpsStartMs = SystemClock.uptimeMillis()
+        frameCount = 0
 
         val st = SurfaceTexture(oesTex)
         surfaceTexture = st
@@ -140,6 +166,11 @@ class VrRenderer(
             val size = request.resolution
             camW = size.width
             camH = size.height
+            request.setTransformationInfoListener(ContextCompat.getMainExecutor(ctx)) { info ->
+                // On Camera2 devices, SurfaceTexture transform already handles sensor-to-natural orientation
+                // while info.rotationDegrees tracks the delta needed for the current targetRotation.
+                autoCamRotDeg = info.rotationDegrees
+            }
             st.setDefaultBufferSize(size.width, size.height)
             val surface = Surface(st)
             request.provideSurface(surface, ContextCompat.getMainExecutor(ctx)) { surface.release() }
@@ -148,17 +179,28 @@ class VrRenderer(
     }
 
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
-        width = w
-        height = h
-        eyeW = w / 2
-        VrParams.eyeAspect = eyeW.toFloat() / h
+        width = w.coerceAtLeast(1)
+        height = h.coerceAtLeast(1)
+        eyeW = (width / 2).coerceAtLeast(1)
+        viewH = height
+        VrParams.eyeAspect = eyeW.toFloat() / height
         Matrix.perspectiveM(proj, 0, VrParams.FOV_Y, VrParams.eyeAspect, 0.1f, 50f)
+
+        // Clean up previous FBO/texture to prevent leaks on surface resize.
+        if (fbo != 0) {
+            GLES20.glDeleteFramebuffers(1, intArrayOf(fbo), 0)
+            fbo = 0
+        }
+        if (fboTex != 0) {
+            GLES20.glDeleteTextures(1, intArrayOf(fboTex), 0)
+            fboTex = 0
+        }
 
         val t = IntArray(1)
         GLES20.glGenTextures(1, t, 0)
         fboTex = t[0]
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fboTex)
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, eyeW, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, eyeW, height, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
         setTexParams(GLES20.GL_TEXTURE_2D)
         val f = IntArray(1)
         GLES20.glGenFramebuffers(1, f, 0)
@@ -170,6 +212,15 @@ class VrRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        val now = SystemClock.uptimeMillis()
+        frameCount++
+        val elapsed = now - fpsStartMs
+        if (elapsed >= 1000L) {
+            fps = frameCount * 1000f / elapsed
+            frameCount = 0
+            fpsStartMs = now
+        }
+
         val st = surfaceTexture
         if (st != null && frameAvailable.getAndSet(false)) {
             try {
@@ -177,6 +228,20 @@ class VrRenderer(
                 st.getTransformMatrix(stm)
                 if (!gotFrame) { gotFrame = true; mainHandler.post(onFirstFrame) }
             } catch (_: Exception) { /* surface torn down during mode switch */ }
+        }
+
+        // Pull latest frames for any hardware-backed windows (WebView VirtualDisplay).
+        for (w in wm.windows) {
+            if (!w.visible || !w.prefersHardwareSurface) continue
+            ensureHardwareTexture(w)
+            val wst = w.hwSurfaceTexture
+            if (wst != null && w.hwFrameAvailable.getAndSet(false)) {
+                try {
+                    wst.updateTexImage()
+                    wst.getTransformMatrix(w.hwTransform)
+                } catch (_: Exception) {
+                }
+            }
         }
 
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
@@ -230,11 +295,11 @@ class VrRenderer(
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
         // Panels
-        val dist = settings.distanceM
+        val baseDist = settings.distanceM
         val scale = settings.sizeScale
         for (w in wm.windows) {
             if (!w.visible) continue
-            val tex = textureFor(w)
+            val dist = baseDist * w.distFactor
             Matrix.setIdentityM(model, 0)
             Matrix.rotateM(model, 0, -w.yaw, 0f, 1f, 0f)
             Matrix.rotateM(model, 0, w.pitch, 1f, 0f, 0f)
@@ -242,15 +307,21 @@ class VrRenderer(
             Matrix.scaleM(model, 0, VrParams.widthM(w, dist, scale), VrParams.heightM(w, dist, scale), 1f)
             Matrix.multiplyMM(tmp2, 0, eyeView, 0, model, 0)
             Matrix.multiplyMM(mvp, 0, proj, 0, tmp2, 0)
-            drawQuad(texProg, GLES20.GL_TEXTURE_2D, tex, mvp, flipV, white)
+
+            if (w.hwActive && w.hwOesTex != 0) {
+                drawQuad(oesProg, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, w.hwOesTex, mvp, w.hwTransform, null)
+            } else {
+                val tex = textureFor(w)
+                drawQuad(texProg, GLES20.GL_TEXTURE_2D, tex, mvp, flipV, white)
+            }
         }
 
         // Cursor (head-locked: eye offset only, no head rotation)
         if (cursor.visible) {
             VrParams.dirHead(cursor.ndcX, cursor.ndcY, dir3)
             val t = cursor.dist
-            val size = 0.05f * t
-            val eyeX = tmp[12] // eye translation set in onDrawFrame for this eye
+            val size = (if (cursor.hovering) 0.062f else 0.05f) * t
+            val eyeX = tmp[12]
             Matrix.setIdentityM(tmp2, 0)
             Matrix.translateM(tmp2, 0, eyeX, 0f, 0f)
             Matrix.setIdentityM(model, 0)
@@ -261,10 +332,35 @@ class VrRenderer(
             val p = cursor.progress
             when {
                 cursor.pressed -> { tint[0] = 1f; tint[1] = 0.9f; tint[2] = 0.3f }
+                cursor.hovering -> { tint[0] = 0.35f + (0.3f - 0.35f) * p; tint[1] = 0.95f; tint[2] = 0.65f + (1f - 0.65f) * p }
                 else -> { tint[0] = 0.31f + (0.3f - 0.31f) * p; tint[1] = 0.76f + (1f - 0.76f) * p; tint[2] = 0.97f + (0.4f - 0.97f) * p }
             }
             tint[3] = 1f
             drawQuad(texProg, GLES20.GL_TEXTURE_2D, cursorTex, tmp2, flipV, tint)
+        }
+    }
+
+    private fun ensureHardwareTexture(w: VrWindow) {
+        if (w.hwOesTex != 0 && w.hwSurfaceTexture != null) return
+        val t = IntArray(1)
+        GLES20.glGenTextures(1, t, 0)
+        val tex = t[0]
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex)
+        setTexParams(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
+        val wst = SurfaceTexture(tex).apply {
+            setDefaultBufferSize(w.widthPx, w.heightPx)
+            setOnFrameAvailableListener { w.hwFrameAvailable.set(true) }
+        }
+        val surf = Surface(wst)
+        Matrix.setIdentityM(w.hwTransform, 0)
+        w.hwOesTex = tex
+        w.hwSurfaceTexture = wst
+        w.hwSurface = surf
+        hwWinIds.add(w.id)
+        mainHandler.post {
+            if (wm.vrMode && wm.windows.contains(w)) {
+                w.attachHardwareSurface(surf) { newFocus -> wm.updateKeyTarget(newFocus) }
+            }
         }
     }
 
@@ -285,9 +381,9 @@ class VrRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    /** Fill-crop the camera image into the eye viewport, with the user's camera-rotation setting. */
+    /** Fill-crop the camera image into the eye viewport using CameraX rotation + manual offset. */
     private fun buildBackgroundMatrix() {
-        val rot = settings.cameraRotation
+        val rot = effectiveCamRotation()
         val camAspect = if (rot % 180 == 0) camW.toFloat() / camH else camH.toFloat() / camW
         val vpAspect = eyeW.toFloat() / height
         var sx = 1f
@@ -302,7 +398,7 @@ class VrRenderer(
         Matrix.multiplyMM(bgTexMat, 0, stm, 0, tmp, 0)
     }
 
-    private fun textureFor(w: com.barmo.vr.windows.VrWindow): Int {
+    private fun textureFor(w: VrWindow): Int {
         var tex = panelTex[w.id]
         if (tex == null) {
             val t = IntArray(1)
@@ -321,11 +417,15 @@ class VrRenderer(
     }
 
     private fun cleanupTextures() {
-        if (panelTex.isEmpty()) return
         val live = wm.windows.map { it.id }.toSet()
         for (id in panelTex.keys.toList()) {
             if (id !in live) {
                 GLES20.glDeleteTextures(1, intArrayOf(panelTex.remove(id)!!), 0)
+            }
+        }
+        for (id in hwWinIds.toList()) {
+            if (id !in live) {
+                hwWinIds.remove(id)
             }
         }
     }

@@ -1,26 +1,86 @@
 name: Build APK
+
 on:
   push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
+
       - name: Install Android platform and build tools
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
-      - name: Build debug APK
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Run unit tests and build debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Verify hand model bundled in APK
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk barmo-vr-debug.apk
+          ls -lh barmo-vr-debug.apk
+          unzip -l barmo-vr-debug.apk | grep hand_landmarker.task
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
         with:
           name: barmo-vr-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: barmo-vr-debug.apk
+
+      - name: Build signed release APK (when keystore secrets are configured)
+        if: startsWith(github.ref, 'refs/tags/v') && env.KEYSTORE_BASE64 != ''
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > release.jks
+          cat <<EOF > keystore.properties
+          storeFile=../release.jks
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk barmo-vr-release.apk
+          rm -f release.jks keystore.properties
+
+      - name: Create GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            barmo-vr-debug.apk
+            barmo-vr-release.apk
+          fail_on_unmatched_files: false
+          generate_release_notes: true

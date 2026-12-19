@@ -1,6 +1,8 @@
 package com.barmo.vr.tracking
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.os.SystemClock
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -17,7 +19,7 @@ import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
  */
 class HandTracker(
     private val context: Context,
-    private val onLandmarks: (List<NormalizedLandmark>?) -> Unit,
+    private val onHands: (List<List<NormalizedLandmark>>) -> Unit,
 ) : ImageAnalysis.Analyzer {
 
     @Volatile var ready = false
@@ -25,10 +27,18 @@ class HandTracker(
     @Volatile var error: String? = null
         private set
     @Volatile var intervalMs = PerformanceMode.STANDARD.handIntervalMs
+    @Volatile var thermalMultiplier = 1f
+    @Volatile var lastImageW = 640
+        private set
+    @Volatile var lastImageH = 480
+        private set
+    @Volatile var lastLatencyMs = 0L
+        private set
 
     private var landmarker: HandLandmarker? = null
     private var lastSubmit = 0L
     private var lastTimestamp = 0L
+    @Volatile private var submitWallMs = 0L
 
     /** Blocking; call off the main thread. */
     fun init(): Boolean {
@@ -37,12 +47,14 @@ class HandTracker(
             val opts = HandLandmarker.HandLandmarkerOptions.builder()
                 .setBaseOptions(base)
                 .setRunningMode(RunningMode.LIVE_STREAM)
-                .setNumHands(1)
+                .setNumHands(2)
                 .setMinHandDetectionConfidence(0.5f)
                 .setMinHandPresenceConfidence(0.5f)
                 .setMinTrackingConfidence(0.5f)
                 .setResultListener { result, _ ->
-                    onLandmarks(result.landmarks().firstOrNull())
+                    val wall = submitWallMs
+                    if (wall > 0L) lastLatencyMs = SystemClock.uptimeMillis() - wall
+                    onHands(result.landmarks())
                 }
                 .setErrorListener { e -> error = e.message }
                 .build()
@@ -63,7 +75,8 @@ class HandTracker(
     override fun analyze(image: ImageProxy) {
         val lm = landmarker
         val now = SystemClock.uptimeMillis()
-        if (lm == null || now - lastSubmit < intervalMs) {
+        val effectiveInterval = (intervalMs * thermalMultiplier).toLong()
+        if (lm == null || now - lastSubmit < effectiveInterval) {
             image.close()
             return
         }
@@ -72,11 +85,14 @@ class HandTracker(
             val raw = image.toBitmap()
             val rot = image.imageInfo.rotationDegrees
             val bmp = if (rot != 0) {
-                val m = android.graphics.Matrix().apply { postRotate(rot.toFloat()) }
-                android.graphics.Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+                val m = Matrix().apply { postRotate(rot.toFloat()) }
+                Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true).also { raw.recycle() }
             } else raw
+            lastImageW = bmp.width
+            lastImageH = bmp.height
             val ts = maxOf(now, lastTimestamp + 1)
             lastTimestamp = ts
+            submitWallMs = now
             lm.detectAsync(BitmapImageBuilder(bmp).build(), ts)
         } catch (e: Exception) {
             error = e.message

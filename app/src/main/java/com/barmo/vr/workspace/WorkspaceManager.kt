@@ -7,7 +7,7 @@ import com.barmo.vr.windows.WindowType
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Saves and restores the set of open windows (type, URL, position) using Room. */
+/** Saves and restores the set of open windows (type, URL, position, size, distance, pinned) using Room. */
 class WorkspaceManager(private val services: AppServices, private val wm: WindowManagerVR) {
 
     /** Main thread only: reads state from live views (e.g. WebView URL). */
@@ -23,6 +23,9 @@ class WorkspaceManager(private val services: AppServices, private val wm: Window
                     .put("pitch", w.pitch.toDouble())
                     .put("x", w.x.toDouble())
                     .put("y", w.y.toDouble())
+                    .put("sizeFactor", w.sizeFactor.toDouble())
+                    .put("distFactor", w.distFactor.toDouble())
+                    .put("pinned", w.pinned)
             )
         }
         return arr.toString()
@@ -58,9 +61,15 @@ class WorkspaceManager(private val services: AppServices, private val wm: Window
             val type = try { WindowType.valueOf(o.getString("type")) } catch (e: Exception) { continue }
             if (type == WindowType.WORKSPACES) continue
             wm.open(
-                type, o.optString("arg", ""),
-                o.optDouble("yaw", 0.0).toFloat(), o.optDouble("pitch", 0.0).toFloat(),
-                o.optDouble("x", 0.0).toFloat(), o.optDouble("y", 0.0).toFloat(),
+                type = type,
+                arg = o.optString("arg", ""),
+                yaw = o.optDouble("yaw", 0.0).toFloat(),
+                pitch = o.optDouble("pitch", 0.0).toFloat(),
+                px = o.optDouble("x", 0.0).toFloat(),
+                py = o.optDouble("y", 0.0).toFloat(),
+                sizeFactor = o.optDouble("sizeFactor", 1.0).toFloat(),
+                distFactor = o.optDouble("distFactor", 1.0).toFloat(),
+                pinned = o.optBoolean("pinned", false),
             )
         }
     }

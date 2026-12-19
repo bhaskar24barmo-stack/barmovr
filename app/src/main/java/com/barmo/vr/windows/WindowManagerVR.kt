@@ -21,36 +21,43 @@ import com.barmo.vr.workspace.WorkspaceManager
 import com.barmo.vr.workspace.WorkspacesContent
 import java.util.concurrent.CopyOnWriteArrayList
 
-/** Creates, positions, stacks and closes virtual windows for both 2D and VR modes. */
+/** Creates, positions, stacks, resizes, pins and closes virtual windows for both 2D and VR modes. */
 class WindowManagerVR(
     private val ctx: Context,
     private val host: FrameLayout,
     val services: AppServices,
     private val actions: HostActions,
+    private val lookYawPitchProvider: () -> Pair<Float, Float> = { 0f to 0f },
 ) {
     val windows = CopyOnWriteArrayList<VrWindow>()
     var vrMode = false
         private set
     @Volatile var keyTarget: View? = null
+    @Volatile var thermalMultiplier = 1f
     val workspaces: WorkspaceManager by lazy { WorkspaceManager(services, this) }
 
     private var nextId = 1
     private val handler = Handler(Looper.getMainLooper())
     private var intervalMs = 66L
-    private val yawSlots = floatArrayOf(0f, -40f, 40f, -80f, 80f, -120f, 120f)
+    private val yawOffsets = floatArrayOf(0f, -34f, 34f, -68f, 68f, -102f, 102f)
 
     private val painter = object : Runnable {
         override fun run() {
             if (!vrMode) return
             for (w in windows) w.paint()
-            handler.postDelayed(this, intervalMs)
+            val delay = (intervalMs * thermalMultiplier).toLong().coerceAtLeast(33L)
+            handler.postDelayed(this, delay)
         }
     }
 
     init {
         host.viewTreeObserver.addOnGlobalFocusChangeListener { _, newFocus ->
-            if (newFocus is EditText || newFocus is WebView) keyTarget = newFocus
+            updateKeyTarget(newFocus)
         }
+    }
+
+    fun updateKeyTarget(newFocus: View?) {
+        if (newFocus is EditText || newFocus is WebView) keyTarget = newFocus
     }
 
     fun open(
@@ -60,6 +67,9 @@ class WindowManagerVR(
         pitch: Float? = null,
         px: Float? = null,
         py: Float? = null,
+        sizeFactor: Float? = null,
+        distFactor: Float? = null,
+        pinned: Boolean? = null,
     ): VrWindow? {
         if (type != WindowType.BROWSER) {
             windows.firstOrNull { it.type == type }?.let { front(it); return it }
@@ -81,6 +91,19 @@ class WindowManagerVR(
         titleBar.addView(titleView, LinearLayout.LayoutParams(0, Ui.MATCH, 1f).apply { gravity = Gravity.CENTER_VERTICAL })
 
         var created: VrWindow? = null
+        val pinBtn = if (type != WindowType.DOCK) {
+            Ui.label(ctx, " [ ] ", 22f, Ui.MUTED).apply {
+                gravity = Gravity.CENTER
+                isClickable = true
+                setOnClickListener {
+                    created?.let { w ->
+                        w.pinned = !w.pinned
+                        w.setPinUi(this)
+                    }
+                }
+            }.also { titleBar.addView(it, LinearLayout.LayoutParams(PIN_W, Ui.MATCH)) }
+        } else null
+
         val closeBtn = Ui.label(ctx, "  ✕  ", 30f).apply {
             gravity = Gravity.CENTER
             isClickable = true
@@ -88,24 +111,64 @@ class WindowManagerVR(
         }
         titleBar.addView(closeBtn, LinearLayout.LayoutParams(CLOSE_W, Ui.MATCH))
         root.addView(titleBar, LinearLayout.LayoutParams(Ui.MATCH, TITLE_H))
-        root.addView(content.view, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
 
-        val win = VrWindow(nextId++, type, content, root, titleView, type.w, type.h)
+        // Add content and (for resizable windows) a thin footer bar with a corner resize grip.
+        root.addView(content.view, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
+        if (type != WindowType.DOCK) {
+            val gripRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                setPadding(12, 0, 10, 0)
+            }
+            gripRow.addView(Ui.label(ctx, "◢", 20f, Ui.MUTED))
+            root.addView(gripRow, LinearLayout.LayoutParams(Ui.MATCH, RESIZE_H))
+        }
+
+        val win = VrWindow(
+            id = nextId++,
+            type = type,
+            content = content,
+            root = root,
+            titleView = titleView,
+            widthPx = type.w,
+            heightPx = type.h,
+            prefersHardwareSurface = (type == WindowType.BROWSER),
+        )
         created = win
         content.onTitle = { t -> titleView.text = t }
 
-        // Placement
+        // Placement: spawn in the user's current look direction in VR mode.
         val slot = windows.count { it.type != WindowType.DOCK && it.type != WindowType.KEYBOARD }
+        val (lookYaw, lookPitch) = if (vrMode) lookYawPitchProvider() else (0f to 0f)
         val dm = ctx.resources.displayMetrics
         when (type) {
-            WindowType.DOCK -> { win.yaw = 0f; win.pitch = -34f; win.x = (dm.widthPixels - type.w) / 2f; win.y = dm.heightPixels - type.h - 10f }
-            WindowType.KEYBOARD -> { win.yaw = 0f; win.pitch = -26f; win.x = (dm.widthPixels - type.w) / 2f; win.y = dm.heightPixels - type.h - 150f }
-            else -> { win.yaw = yawSlots[slot % yawSlots.size]; win.pitch = 0f; win.x = 30f + slot * 50f; win.y = 20f + slot * 40f }
+            WindowType.DOCK -> {
+                win.yaw = lookYaw
+                win.pitch = (lookPitch - 30f).coerceIn(-65f, 20f)
+                win.x = (dm.widthPixels - type.w) / 2f
+                win.y = dm.heightPixels - type.h - 10f
+            }
+            WindowType.KEYBOARD -> {
+                win.yaw = lookYaw
+                win.pitch = (lookPitch - 22f).coerceIn(-65f, 20f)
+                win.x = (dm.widthPixels - type.w) / 2f
+                win.y = dm.heightPixels - type.h - 150f
+            }
+            else -> {
+                win.yaw = lookYaw + yawOffsets[slot % yawOffsets.size]
+                win.pitch = lookPitch.coerceIn(-45f, 45f)
+                win.x = 30f + slot * 50f
+                win.y = 20f + slot * 40f
+            }
         }
         yaw?.let { win.yaw = it }
         pitch?.let { win.pitch = it }
         px?.let { win.x = it }
         py?.let { win.y = it }
+        sizeFactor?.let { win.sizeFactor = it.coerceIn(0.55f, 1.8f) }
+        distFactor?.let { win.distFactor = it.coerceIn(0.6f, 2.0f) }
+        pinned?.let { win.pinned = it }
+        win.setPinUi(pinBtn)
 
         // 2D drag by title bar (also used by synthetic hand events in 2D mode)
         var dx = 0f
@@ -113,7 +176,7 @@ class WindowManagerVR(
         titleBar.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { dx = root.translationX - ev.rawX; dy = root.translationY - ev.rawY; front(win) }
-                MotionEvent.ACTION_MOVE -> if (!vrMode) {
+                MotionEvent.ACTION_MOVE -> if (!vrMode && !win.pinned) {
                     win.x = ev.rawX + dx; win.y = ev.rawY + dy
                     root.translationX = win.x; root.translationY = win.y
                 }
@@ -139,7 +202,8 @@ class WindowManagerVR(
 
     fun close(win: VrWindow) {
         if (!windows.remove(win)) return
-        host.removeView(win.root)
+        win.releaseHardware()
+        (win.root.parent as? FrameLayout)?.removeView(win.root)
         win.content.onClose()
     }
 
@@ -152,7 +216,7 @@ class WindowManagerVR(
             windows.remove(win)
             windows.add(win)
         }
-        win.root.bringToFront()
+        if (!win.hwActive) win.root.bringToFront()
     }
 
     fun toggle(type: WindowType) {
@@ -164,6 +228,9 @@ class WindowManagerVR(
         vrMode = on
         intervalMs = if (lowPerf) 125L else 66L
         host.alpha = if (on) 0f else 1f
+        if (!on) {
+            for (w in windows) w.detachHardwareSurface()
+        }
         for (w in windows) applyPosition(w)
         handler.removeCallbacks(painter)
         if (on) handler.post(painter)
@@ -176,7 +243,10 @@ class WindowManagerVR(
 
     fun pauseAll() {
         handler.removeCallbacks(painter)
-        for (w in windows) w.content.onPause()
+        for (w in windows) {
+            if (w.hwActive) w.detachHardwareSurface()
+            w.content.onPause()
+        }
     }
 
     fun resumeAll() {
@@ -192,6 +262,9 @@ class WindowManagerVR(
     companion object {
         const val TITLE_H = 56
         const val CLOSE_W = 110
+        const val PIN_W = 86
+        const val RESIZE_H = 30
+        const val RESIZE_W = 72
         const val MAX_WINDOWS = 8
     }
 }

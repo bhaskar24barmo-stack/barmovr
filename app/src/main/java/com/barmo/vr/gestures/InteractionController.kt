@@ -8,14 +8,17 @@ import com.barmo.vr.settings.BarmoSettings
 import com.barmo.vr.tracking.HeadTracker
 import com.barmo.vr.windows.VrWindow
 import com.barmo.vr.windows.WindowManagerVR
+import com.barmo.vr.windows.WindowType
 import kotlin.math.asin
 import kotlin.math.atan2
+import kotlin.math.hypot
 
 /**
  * One pointer fed by hand tracking, phone touch, or gaze-dwell.
  * 2D mode: synthesises touch events on the on-screen window host.
  * VR mode: casts a ray from the head through the cursor, finds the panel hit,
- * and dispatches touch events (or drags the panel when its title bar is pinched).
+ * and dispatches touch events, drags the panel via title bar (unless pinned),
+ * or resizes the panel via the bottom-right corner grip.
  */
 class InteractionController(
     private val host: View,
@@ -38,28 +41,53 @@ class InteractionController(
     private var hover: Hit? = null
     private var target: VrWindow? = null
     private var dragging: VrWindow? = null
+    private var resizing: VrWindow? = null
+    private var resizeStartSize = 1f
+    private var resizeStartLx = 0f
     private var dragYawOff = 0f
     private var dragPitchOff = 0f
     private var lastLx = 0f
     private var lastLy = 0f
 
     private var dwellWin: VrWindow? = null
+    private var dwellLx = 0f
+    private var dwellLy = 0f
     private var dwellStart = 0L
     private var dwellCooldownUntil = 0L
 
     private val dir = FloatArray(3)
     private val view = FloatArray(16)
+    private val mapped = FloatArray(2)
+
+    // ---- camera geometry for hand cursor mapping ----------------------------------------------
+    @Volatile var camW = 640
+    @Volatile var camH = 480
+    @Volatile var camRotDeg = 0
+    @Volatile var vpW = 1
+    @Volatile var vpH = 1
 
     // ---- inputs -----------------------------------------------------------------------------
 
-    fun onHandMove(x: Float, y: Float) {
+    fun onHandMove(rawX: Float, rawY: Float) {
         handActive = true
         lastHandMs = SystemClock.uptimeMillis()
-        pointerMove(x, y)
+        if (settings.vrMode) {
+            VrParams.mapCameraToEye(rawX, rawY, camW, camH, camRotDeg, vpW, vpH, mapped)
+        } else {
+            VrParams.mapCameraToEye(rawX, rawY, camW, camH, camRotDeg, host.width, host.height, mapped)
+        }
+        pointerMove(mapped[0], mapped[1])
     }
 
     fun onPinch(down: Boolean) {
         if (down) pointerDown() else pointerUp()
+    }
+
+    /** Two-hand pinch spread scales distance factor (push/pull) of the hovered or front window. */
+    fun onTwoHandScale(factor: Float) {
+        val w = hover?.win ?: wm.windows.lastOrNull { it.type != WindowType.DOCK } ?: return
+        if (w.pinned) return
+        w.distFactor = (w.distFactor / factor).coerceIn(0.6f, 2.0f)
     }
 
     fun onHandLost() {
@@ -72,7 +100,7 @@ class InteractionController(
     /** Phone touch while in VR mode: each eye shows the same scene, so fold x into one eye. */
     fun onTouch(ev: MotionEvent, viewWidth: Int) {
         lastTouchMs = SystemClock.uptimeMillis()
-        val half = viewWidth / 2f
+        val half = (viewWidth / 2f).coerceAtLeast(1f)
         val x = (ev.x % half) / half
         val y = ev.y / host.height.coerceAtLeast(1)
         when (ev.actionMasked) {
@@ -111,15 +139,28 @@ class InteractionController(
         update3D()
         if (!pressed) return
         dragging?.let { w ->
-            rayScene(dir)
-            val yaw = Math.toDegrees(atan2(dir[0].toDouble(), (-dir[2]).toDouble())).toFloat()
-            val pitch = Math.toDegrees(asin(dir[1].coerceIn(-1f, 1f).toDouble())).toFloat()
-            w.yaw = yaw + dragYawOff
-            w.pitch = (pitch + dragPitchOff).coerceIn(-80f, 80f)
+            if (!w.pinned) {
+                rayScene(dir)
+                val yaw = Math.toDegrees(atan2(dir[0].toDouble(), (-dir[2]).toDouble())).toFloat()
+                val pitch = Math.toDegrees(asin(dir[1].coerceIn(-1f, 1f).toDouble())).toFloat()
+                w.yaw = yaw + dragYawOff
+                w.pitch = (pitch + dragPitchOff).coerceIn(-80f, 80f)
+            }
+        }
+        resizing?.let { w ->
+            if (!w.pinned) {
+                rayScene(dir)
+                val dist = settings.distanceM * w.distFactor
+                hitWindow(w, dir, dist, settings.sizeScale, false)?.let { h ->
+                    val delta = (h.lx - resizeStartLx) / w.widthPx.toFloat()
+                    w.sizeFactor = (resizeStartSize + delta * 1.4f).coerceIn(0.55f, 1.8f)
+                }
+            }
         }
         target?.let { w ->
             rayScene(dir)
-            hitWindow(w, dir, settings.distanceM, settings.sizeScale, false)?.let { h ->
+            val dist = settings.distanceM * w.distFactor
+            hitWindow(w, dir, dist, settings.sizeScale, false)?.let { h ->
                 send(w, MotionEvent.ACTION_MOVE, h.lx.coerceIn(0f, w.widthPx - 1f), h.ly.coerceIn(0f, w.heightPx - 1f))
             }
         }
@@ -133,15 +174,32 @@ class InteractionController(
         if (!settings.vrMode) { dispatch2D(MotionEvent.ACTION_DOWN); return }
         val h = hover ?: return
         wm.front(h.win)
-        if (h.ly < WindowManagerVR.TITLE_H && h.lx < h.win.widthPx - WindowManagerVR.CLOSE_W) {
-            rayScene(dir)
-            val yaw = Math.toDegrees(atan2(dir[0].toDouble(), (-dir[2]).toDouble())).toFloat()
-            val pitch = Math.toDegrees(asin(dir[1].coerceIn(-1f, 1f).toDouble())).toFloat()
-            dragYawOff = h.win.yaw - yaw
-            dragPitchOff = h.win.pitch - pitch
-            dragging = h.win
+
+        // Check bottom-right corner resize grip (non-dock, unpinned).
+        if (h.win.type != WindowType.DOCK && !h.win.pinned &&
+            h.lx > h.win.widthPx - WindowManagerVR.RESIZE_W &&
+            h.ly > h.win.heightPx - WindowManagerVR.RESIZE_H
+        ) {
+            resizing = h.win
+            resizeStartSize = h.win.sizeFactor
+            resizeStartLx = h.lx
             return
         }
+
+        // Check title bar drag zone (exclude pin and close buttons).
+        val titleRightExclude = WindowManagerVR.CLOSE_W + if (h.win.type != WindowType.DOCK) WindowManagerVR.PIN_W else 0
+        if (h.ly < WindowManagerVR.TITLE_H && h.lx < h.win.widthPx - titleRightExclude) {
+            if (!h.win.pinned) {
+                rayScene(dir)
+                val yaw = Math.toDegrees(atan2(dir[0].toDouble(), (-dir[2]).toDouble())).toFloat()
+                val pitch = Math.toDegrees(asin(dir[1].coerceIn(-1f, 1f).toDouble())).toFloat()
+                dragYawOff = h.win.yaw - yaw
+                dragPitchOff = h.win.pitch - pitch
+                dragging = h.win
+            }
+            return
+        }
+
         target = h.win
         send(h.win, MotionEvent.ACTION_DOWN, h.lx, h.ly)
     }
@@ -152,6 +210,7 @@ class InteractionController(
         cursor.pressed = false
         if (!settings.vrMode) { dispatch2D(MotionEvent.ACTION_UP); return }
         dragging = null
+        resizing = null
         target?.let { send(it, MotionEvent.ACTION_UP, lastLx, lastLy) }
         target = null
     }
@@ -173,8 +232,12 @@ class InteractionController(
 
     private fun gaze(now: Long) {
         val h = hover
-        if (h == null || h.win !== dwellWin) {
+        val movedFar = h != null && dwellWin === h.win &&
+            hypot((h.lx - dwellLx).toDouble(), (h.ly - dwellLy).toDouble()) > GAZE_MOVE_PX
+        if (h == null || h.win !== dwellWin || movedFar) {
             dwellWin = h?.win
+            dwellLx = h?.lx ?: 0f
+            dwellLy = h?.ly ?: 0f
             dwellStart = now
             cursor.progress = 0f
             return
@@ -200,14 +263,17 @@ class InteractionController(
         cursor.ndcY = ndcY
         rayScene(dir)
         var best: Hit? = null
-        val d = settings.distanceM
+        val baseDist = settings.distanceM
         val s = settings.sizeScale
         for (w in wm.windows.toList().asReversed()) {
-            val h = hitWindow(w, dir, d, s, true)
+            val h = hitWindow(w, dir, baseDist * w.distFactor, s, true)
             if (h != null) { best = h; break }
         }
+        hover?.win?.hovered = false
+        best?.win?.hovered = true
         hover = best
-        cursor.dist = best?.t ?: d
+        cursor.hovering = best != null
+        cursor.dist = best?.t ?: baseDist
         cursor.visible = true
     }
 
@@ -224,27 +290,14 @@ class InteractionController(
 
     private fun hitWindow(w: VrWindow, d3: FloatArray, dist: Float, scale: Float, requireInside: Boolean): Hit? {
         if (!w.visible) return null
-        val c = floatArrayOf(0f, 0f, -dist); VrParams.rotYX(c, w.yaw, w.pitch)
-        val n = floatArrayOf(0f, 0f, 1f); VrParams.rotYX(n, w.yaw, w.pitch)
-        val r = floatArrayOf(1f, 0f, 0f); VrParams.rotYX(r, w.yaw, w.pitch)
-        val u = floatArrayOf(0f, 1f, 0f); VrParams.rotYX(u, w.yaw, w.pitch)
-        val denom = d3[0] * n[0] + d3[1] * n[1] + d3[2] * n[2]
-        if (denom >= -1e-4f) return null
-        val cn = c[0] * n[0] + c[1] * n[1] + c[2] * n[2]
-        val t = cn / denom
-        if (t <= 0f) return null
-        val px = d3[0] * t - c[0]
-        val py = d3[1] * t - c[1]
-        val pz = d3[2] * t - c[2]
         val wM = VrParams.widthM(w, dist, scale)
         val hM = VrParams.heightM(w, dist, scale)
-        val lx = (px * r[0] + py * r[1] + pz * r[2]) / wM + 0.5f
-        val ly = 0.5f - (px * u[0] + py * u[1] + pz * u[2]) / hM
-        if (requireInside && (lx < 0f || lx > 1f || ly < 0f || ly > 1f)) return null
-        return Hit(w, lx * w.widthPx, ly * w.heightPx, t)
+        val res = VrParams.rayPlaneHit(d3, w.yaw, w.pitch, dist, wM, hM, requireInside) ?: return null
+        return Hit(w, res.lx * w.widthPx, res.ly * w.heightPx, res.t)
     }
 
     companion object {
         private const val DWELL_MS = 1500f
+        private const val GAZE_MOVE_PX = 80.0
     }
 }

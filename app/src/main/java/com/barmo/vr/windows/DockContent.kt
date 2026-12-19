@@ -11,7 +11,7 @@ class DockContent(ctx: Context, wm: WindowManagerVR, actions: HostActions) : Win
 
     init {
         fun add(label: String, onClick: () -> Unit) {
-            row.addView(Ui.button(ctx, label, 22f, onClick), Ui.lp(0, Ui.MATCH, 1f, 3))
+            row.addView(Ui.button(ctx, label, 23f, onClick), Ui.lp(0, Ui.MATCH, 1f, 4))
         }
         add("Apps") { wm.open(WindowType.LAUNCHER) }
         add("Browser") { wm.open(WindowType.BROWSER) }

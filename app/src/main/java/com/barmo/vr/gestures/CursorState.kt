@@ -8,4 +8,5 @@ class CursorState {
     @Volatile var visible = false
     @Volatile var progress = 0f   // gaze-dwell progress 0..1
     @Volatile var pressed = false
+    @Volatile var hovering = false
 }
