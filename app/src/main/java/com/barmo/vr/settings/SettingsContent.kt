@@ -23,18 +23,19 @@ class SettingsContent(
         root.addView(col)
         col.addView(Ui.label(ctx, actions.capabilitiesSummary(), 17f, Ui.MUTED), Ui.lp(Ui.MATCH, Ui.WRAP, 0f, 2))
 
+        toggle("Camera rotation: ", { "${s.cameraRotation}°" }) { s.cameraRotation = (s.cameraRotation + 90) % 360 }
+        slider("Camera tilt trim", -15f, 15f, 0.5f, { s.cameraTiltDeg }, { s.cameraTiltDeg = it }) { "%+.1f°".format(it) }
+        slider("Camera clarity", 0f, 1f, 0.05f, { s.cameraSharpness }, { s.cameraSharpness = it }) { "%.0f%%".format(it * 100f) }
+
         slider("Interface distance", 1f, 5f, 0.1f, { s.distanceM }, { s.distanceM = it }) { "%.1f m".format(it) }
         slider("Interface size", 0.6f, 1.6f, 0.05f, { s.sizeScale }, { s.sizeScale = it }) { "%.2fx".format(it) }
         slider("Eye spacing (IPD)", 50f, 75f, 1f, { s.ipdMm }, { s.ipdMm = it }) { "${it.roundToInt()} mm" }
         slider("Lens correction", 0f, 0.5f, 0.01f, { s.lensK }, { s.lensK = it }) { "%.2f".format(it) }
-        slider("Camera tilt trim", -15f, 15f, 0.5f, { s.cameraTiltDeg }, { s.cameraTiltDeg = it }) { "%+.1f°".format(it) }
-        slider("Camera clarity", 0f, 1f, 0.05f, { s.cameraSharpness }, { s.cameraSharpness = it }) { "%.0f%%".format(it * 100f) }
 
         toggle("Performance: ", { if (s.lowPerformance) "Low" else "Standard" }) {
             s.lowPerformance = !s.lowPerformance
             actions.applyPerformance()
         }
-        toggle("Camera rotation: ", { "${s.cameraRotation}°" }) { s.cameraRotation = (s.cameraRotation + 90) % 360 }
         toggle("Hand tracking: ", { if (s.handTracking) "On" else "Off" }) {
             s.handTracking = !s.handTracking
             actions.applyHandTracking()

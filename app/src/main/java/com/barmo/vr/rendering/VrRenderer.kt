@@ -102,8 +102,12 @@ class VrRenderer(
 
     fun invalidateProvider() { surfaceProvider = null }
 
-    /** Total 90-degree-aligned camera rotation combining CameraX transform info + manual offset. */
-    fun effectiveCamRotation(): Int = (((autoCamRotDeg + settings.cameraRotation) % 360) + 360) % 360
+    /** Effective rotation: only apply CameraX rotationDegrees when stm swaps X/Y, plus manual offset. */
+    fun effectiveCamRotation(): Int {
+        val stmSwapsXY = gotFrame && kotlin.math.abs(stm[0]) < 0.5f
+        val auto = if (stmSwapsXY) autoCamRotDeg else 0
+        return (((auto + settings.cameraRotation) % 360) + 360) % 360
+    }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         surfaceProvider = null
@@ -479,8 +483,9 @@ class VrRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    /** Fill-crop the camera image into the eye viewport using negated CameraX rotation + manual offset + fine tilt trim. */
+    /** Fill-crop the camera image into the eye viewport using stm-aware rotation + manual offset + fine tilt trim. */
     private fun buildBackgroundMatrix() {
+        if (!gotFrame) Matrix.setIdentityM(stm, 0)
         val rot = effectiveCamRotation()
         val camAspect = if (rot % 180 == 0) camW.toFloat() / camH else camH.toFloat() / camW
         val vpAspect = eyeW.toFloat() / height
@@ -493,7 +498,6 @@ class VrRenderer(
         Matrix.rotateM(tmp, 0, totalRot, 0f, 0f, 1f)
         Matrix.scaleM(tmp, 0, sx, sy, 1f)
         Matrix.translateM(tmp, 0, -0.5f, -0.5f, 0f)
-        if (!gotFrame) Matrix.setIdentityM(stm, 0)
         Matrix.multiplyMM(bgTexMat, 0, stm, 0, tmp, 0)
     }
 
