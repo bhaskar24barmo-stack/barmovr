@@ -31,6 +31,16 @@ class BarmoSettings(ctx: Context) {
         get() = sp.getInt("camRot", 0)
         set(v) = sp.edit().putInt("camRot", v).apply()
 
+    /** Fine tilt/roll trim (-15..+15 deg) in case the phone sits slightly crooked in the headset. */
+    var cameraTiltDeg: Float
+        get() = sp.getFloat("camTilt", 0f)
+        set(v) = sp.edit().putFloat("camTilt", v).apply()
+
+    /** Extra passthrough sharpening/clarity (0..1). */
+    var cameraSharpness: Float
+        get() = sp.getFloat("camSharp", 0.45f)
+        set(v) = sp.edit().putFloat("camSharp", v).apply()
+
     var handTracking: Boolean
         get() = sp.getBoolean("hand", true)
         set(v) = sp.edit().putBoolean("hand", v).apply()

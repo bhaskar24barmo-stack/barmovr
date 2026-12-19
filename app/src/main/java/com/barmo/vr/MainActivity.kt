@@ -384,6 +384,7 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
     // ---- GestureEngine.Listener ------------------------------------------------------------------
 
     override fun onHand(nx: Float, ny: Float) = interaction.onHandMove(nx, ny)
+    override fun onFingertips(tx: Float, ty: Float, ix: Float, iy: Float) = interaction.onFingertips(tx, ty, ix, iy)
     override fun onPinch(down: Boolean) = interaction.onPinch(down)
     override fun onHandLost() = interaction.onHandLost()
     override fun onMenuGesture() = wm.toggle(WindowType.DOCK)

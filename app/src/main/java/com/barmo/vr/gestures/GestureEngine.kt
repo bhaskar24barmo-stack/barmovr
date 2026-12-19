@@ -14,6 +14,7 @@ import kotlin.math.hypot
 class GestureEngine(private val listener: Listener) {
     interface Listener {
         fun onHand(nx: Float, ny: Float)
+        fun onFingertips(tx: Float, ty: Float, ix: Float, iy: Float) {}
         fun onPinch(down: Boolean)
         fun onMenuGesture()
         fun onHandLost()
@@ -63,6 +64,10 @@ class GestureEngine(private val listener: Listener) {
             sy += (cy - sy) * alpha
         }
         listener.onHand(sx.coerceIn(0f, 1f), sy.coerceIn(0f, 1f))
+        listener.onFingertips(
+            thumb.x().coerceIn(0f, 1f), thumb.y().coerceIn(0f, 1f),
+            index.x().coerceIn(0f, 1f), index.y().coerceIn(0f, 1f),
+        )
 
         val size = dist(lm[0], lm[9]).coerceAtLeast(0.01f)
         val ratio = dist(thumb, index) / size

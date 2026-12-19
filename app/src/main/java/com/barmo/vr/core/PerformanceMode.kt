@@ -9,6 +9,6 @@ enum class PerformanceMode(
     val handIntervalMs: Long,
     val windowFps: Int,
 ) {
-    STANDARD(Size(1280, 720), Size(640, 480), 33L, 15),
+    STANDARD(Size(1920, 1080), Size(640, 480), 33L, 15),
     LOW(Size(640, 480), Size(320, 240), 100L, 8),
 }

@@ -1,7 +1,7 @@
 package com.barmo.vr.windows
 
 enum class WindowType(val title: String, val w: Int, val h: Int) {
-    DOCK("BARMO", 960, 146),
+    DOCK("BARMO", 1040, 146),
     LAUNCHER("Apps", 780, 560),
     BROWSER("Browser", 900, 600),
     KEYBOARD("Keyboard", 900, 360),

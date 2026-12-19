@@ -71,6 +71,7 @@ class InteractionController(
     fun onHandMove(rawX: Float, rawY: Float) {
         handActive = true
         lastHandMs = SystemClock.uptimeMillis()
+        cursor.handVisible = true
         if (settings.vrMode) {
             VrParams.mapCameraToEye(rawX, rawY, camW, camH, camRotDeg, vpW, vpH, mapped)
         } else {
@@ -79,8 +80,24 @@ class InteractionController(
         pointerMove(mapped[0], mapped[1])
     }
 
+    fun onFingertips(tx: Float, ty: Float, ix: Float, iy: Float) {
+        val w = if (settings.vrMode) vpW else host.width
+        val h = if (settings.vrMode) vpH else host.height
+        VrParams.mapCameraToEye(tx, ty, camW, camH, camRotDeg, w, h, mapped)
+        cursor.thumbX = mapped[0]
+        cursor.thumbY = mapped[1]
+        VrParams.mapCameraToEye(ix, iy, camW, camH, camRotDeg, w, h, mapped)
+        cursor.indexX = mapped[0]
+        cursor.indexY = mapped[1]
+    }
+
     fun onPinch(down: Boolean) {
-        if (down) pointerDown() else pointerUp()
+        if (down) {
+            cursor.pinchBurstMs = SystemClock.uptimeMillis()
+            pointerDown()
+        } else {
+            pointerUp()
+        }
     }
 
     /** Two-hand pinch spread scales distance factor (push/pull) of the hovered or front window. */
@@ -92,6 +109,7 @@ class InteractionController(
 
     fun onHandLost() {
         handActive = false
+        cursor.handVisible = false
         if (pressed) pointerUp()
         cursorView.visibility = View.GONE
         if (!settings.gazeDwell) cursor.visible = false

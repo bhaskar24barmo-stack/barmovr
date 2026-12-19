@@ -34,6 +34,7 @@ class VrWindow(
     @Volatile var pinned = false
     @Volatile var visible = true
     @Volatile var hovered = false
+    val openedAtMs: Long = android.os.SystemClock.uptimeMillis()
 
     val bitmap: Bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
     private val canvas = Canvas(bitmap)

@@ -74,6 +74,7 @@ class VrRenderer(
     private lateinit var quad: FloatBuffer
     private var oesTex = 0
     private var cursorTex = 0
+    private var glowTex = 0
     private var fbo = 0
     private var fboTex = 0
     private var width = 1
@@ -98,8 +99,8 @@ class VrRenderer(
 
     fun invalidateProvider() { surfaceProvider = null }
 
-    /** Total camera rotation in degrees combining CameraX transform info + manual user offset. */
-    fun effectiveCamRotation(): Int = (autoCamRotDeg + settings.cameraRotation) % 360
+    /** Total 90-degree-aligned camera rotation combining negated CameraX transform info + manual offset. */
+    fun effectiveCamRotation(): Int = (((-autoCamRotDeg + settings.cameraRotation) % 360) + 360) % 360
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         surfaceProvider = null
@@ -139,6 +140,18 @@ class VrRenderer(
         c.drawCircle(32f, 32f, 6f, p)
         cursorTex = newTexture(bmp)
         bmp.recycle()
+
+        // Soft radial glow orb texture for fingertip tracking & pinch ripple effects
+        val gBmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        val gc = Canvas(gBmp)
+        val gp = Paint(Paint.ANTI_ALIAS_FLAG)
+        for (ring in 6 downTo 1) {
+            val frac = ring / 6f
+            gp.color = ((1f - frac * 0.85f) * 255).toInt().coerceIn(0, 255) shl 24 or 0x00FFFFFF
+            gc.drawCircle(32f, 32f, 28f * frac, gp)
+        }
+        glowTex = newTexture(gBmp)
+        gBmp.recycle()
 
         panelTex.clear()
         hwWinIds.clear()
@@ -285,30 +298,38 @@ class VrRenderer(
     }
 
     private fun drawScene() {
-        // Background
+        // Background (with optional 5-tap sharpness clarity boost)
         GLES20.glDisable(GLES20.GL_BLEND)
         Matrix.setIdentityM(mvp, 0)
         Matrix.scaleM(mvp, 0, 2f, 2f, 1f)
+        GLES20.glUseProgram(oesProg.id)
+        if (oesProg.uSharp >= 0) GLES20.glUniform1f(oesProg.uSharp, settings.cameraSharpness)
+        if (oesProg.uTexel >= 0) GLES20.glUniform2f(oesProg.uTexel, 1f / camW.coerceAtLeast(1), 1f / camH.coerceAtLeast(1))
         drawQuad(oesProg, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex, mvp, bgTexMat, null)
 
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
         // Panels
+        val nowMs = SystemClock.uptimeMillis()
         val baseDist = settings.distanceM
         val scale = settings.sizeScale
         for (w in wm.windows) {
             if (!w.visible) continue
+            val openT = ((nowMs - w.openedAtMs) / 220f).coerceIn(0f, 1f)
+            val pop = 0.86f + 0.14f * (1f - (1f - openT) * (1f - openT))
             val dist = baseDist * w.distFactor
             Matrix.setIdentityM(model, 0)
             Matrix.rotateM(model, 0, -w.yaw, 0f, 1f, 0f)
             Matrix.rotateM(model, 0, w.pitch, 1f, 0f, 0f)
             Matrix.translateM(model, 0, 0f, 0f, -dist)
-            Matrix.scaleM(model, 0, VrParams.widthM(w, dist, scale), VrParams.heightM(w, dist, scale), 1f)
+            Matrix.scaleM(model, 0, VrParams.widthM(w, dist, scale) * pop, VrParams.heightM(w, dist, scale) * pop, 1f)
             Matrix.multiplyMM(tmp2, 0, eyeView, 0, model, 0)
             Matrix.multiplyMM(mvp, 0, proj, 0, tmp2, 0)
 
             if (w.hwActive && w.hwOesTex != 0) {
+                GLES20.glUseProgram(oesProg.id)
+                if (oesProg.uSharp >= 0) GLES20.glUniform1f(oesProg.uSharp, 0f)
                 drawQuad(oesProg, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, w.hwOesTex, mvp, w.hwTransform, null)
             } else {
                 val tex = textureFor(w)
@@ -316,19 +337,27 @@ class VrRenderer(
             }
         }
 
+        // Cool hand-tracking visual effects: thumb & index fingertip orbs + pinch burst ring
+        if (cursor.handVisible) {
+            val eyeX = tmp[12]
+            val t = cursor.dist
+            drawHeadLockedQuad(eyeX, cursor.thumbX * 2f - 1f, 1f - cursor.thumbY * 2f, t, 0.042f * t, glowTex, floatArrayOf(0.25f, 0.85f, 1f, 0.85f))
+            drawHeadLockedQuad(eyeX, cursor.indexX * 2f - 1f, 1f - cursor.indexY * 2f, t, 0.042f * t, glowTex, floatArrayOf(0.35f, 1f, 0.75f, 0.85f))
+
+            val burstAge = nowMs - cursor.pinchBurstMs
+            if (cursor.pinchBurstMs > 0L && burstAge in 0L..320L) {
+                val bf = burstAge / 320f
+                val ringSize = (0.06f + 0.14f * bf) * t
+                val alpha = 1f - bf
+                drawHeadLockedQuad(eyeX, cursor.ndcX, cursor.ndcY, t, ringSize, cursorTex, floatArrayOf(1f, 0.9f, 0.3f, alpha))
+            }
+        }
+
         // Cursor (head-locked: eye offset only, no head rotation)
         if (cursor.visible) {
-            VrParams.dirHead(cursor.ndcX, cursor.ndcY, dir3)
             val t = cursor.dist
             val size = (if (cursor.hovering) 0.062f else 0.05f) * t
             val eyeX = tmp[12]
-            Matrix.setIdentityM(tmp2, 0)
-            Matrix.translateM(tmp2, 0, eyeX, 0f, 0f)
-            Matrix.setIdentityM(model, 0)
-            Matrix.translateM(model, 0, dir3[0] * t, dir3[1] * t, dir3[2] * t)
-            Matrix.scaleM(model, 0, size, size, 1f)
-            Matrix.multiplyMM(mvp, 0, tmp2, 0, model, 0)
-            Matrix.multiplyMM(tmp2, 0, proj, 0, mvp, 0)
             val p = cursor.progress
             when {
                 cursor.pressed -> { tint[0] = 1f; tint[1] = 0.9f; tint[2] = 0.3f }
@@ -336,8 +365,20 @@ class VrRenderer(
                 else -> { tint[0] = 0.31f + (0.3f - 0.31f) * p; tint[1] = 0.76f + (1f - 0.76f) * p; tint[2] = 0.97f + (0.4f - 0.97f) * p }
             }
             tint[3] = 1f
-            drawQuad(texProg, GLES20.GL_TEXTURE_2D, cursorTex, tmp2, flipV, tint)
+            drawHeadLockedQuad(eyeX, cursor.ndcX, cursor.ndcY, t, size, cursorTex, tint)
         }
+    }
+
+    private fun drawHeadLockedQuad(eyeX: Float, ndcX: Float, ndcY: Float, t: Float, size: Float, tex: Int, color: FloatArray) {
+        VrParams.dirHead(ndcX, ndcY, dir3)
+        Matrix.setIdentityM(tmp2, 0)
+        Matrix.translateM(tmp2, 0, eyeX, 0f, 0f)
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, dir3[0] * t, dir3[1] * t, dir3[2] * t)
+        Matrix.scaleM(model, 0, size, size, 1f)
+        Matrix.multiplyMM(mvp, 0, tmp2, 0, model, 0)
+        Matrix.multiplyMM(tmp2, 0, proj, 0, mvp, 0)
+        drawQuad(texProg, GLES20.GL_TEXTURE_2D, tex, tmp2, flipV, color)
     }
 
     private fun ensureHardwareTexture(w: VrWindow) {
@@ -381,7 +422,7 @@ class VrRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    /** Fill-crop the camera image into the eye viewport using CameraX rotation + manual offset. */
+    /** Fill-crop the camera image into the eye viewport using negated CameraX rotation + manual offset + fine tilt trim. */
     private fun buildBackgroundMatrix() {
         val rot = effectiveCamRotation()
         val camAspect = if (rot % 180 == 0) camW.toFloat() / camH else camH.toFloat() / camW
@@ -389,9 +430,10 @@ class VrRenderer(
         var sx = 1f
         var sy = 1f
         if (camAspect > vpAspect) sx = vpAspect / camAspect else sy = camAspect / vpAspect
+        val totalRot = rot.toFloat() + settings.cameraTiltDeg
         Matrix.setIdentityM(tmp, 0)
         Matrix.translateM(tmp, 0, 0.5f, 0.5f, 0f)
-        Matrix.rotateM(tmp, 0, rot.toFloat(), 0f, 0f, 1f)
+        Matrix.rotateM(tmp, 0, totalRot, 0f, 0f, 1f)
         Matrix.scaleM(tmp, 0, sx, sy, 1f)
         Matrix.translateM(tmp, 0, -0.5f, -0.5f, 0f)
         if (!gotFrame) Matrix.setIdentityM(stm, 0)
@@ -463,7 +505,23 @@ class VrRenderer(
             precision mediump float;
             varying vec2 vUv;
             uniform samplerExternalOES uTex;
-            void main() { gl_FragColor = texture2D(uTex, vUv); }
+            uniform float uSharp;
+            uniform vec2 uTexel;
+            void main() {
+                vec4 c = texture2D(uTex, vUv);
+                if (uSharp > 0.01) {
+                    vec3 blur = (
+                        texture2D(uTex, vUv + vec2(uTexel.x, 0.0)).rgb +
+                        texture2D(uTex, vUv - vec2(uTexel.x, 0.0)).rgb +
+                        texture2D(uTex, vUv + vec2(0.0, uTexel.y)).rgb +
+                        texture2D(uTex, vUv - vec2(0.0, uTexel.y)).rgb
+                    ) * 0.25;
+                    vec3 sharp = clamp(c.rgb + (c.rgb - blur) * (uSharp * 1.1), 0.0, 1.0);
+                    gl_FragColor = vec4(sharp, c.a);
+                } else {
+                    gl_FragColor = c;
+                }
+            }
         """
         private const val FRAG_2D = """
             precision mediump float;

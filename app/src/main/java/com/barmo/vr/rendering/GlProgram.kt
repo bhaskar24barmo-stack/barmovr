@@ -24,6 +24,8 @@ class GlProgram(vs: String, fs: String) {
     val uTex = GLES20.glGetUniformLocation(id, "uTex")
     val uTint = GLES20.glGetUniformLocation(id, "uTint")
     val uK = GLES20.glGetUniformLocation(id, "uK")
+    val uSharp = GLES20.glGetUniformLocation(id, "uSharp")
+    val uTexel = GLES20.glGetUniformLocation(id, "uTexel")
 
     private fun compile(type: Int, src: String): Int {
         val s = GLES20.glCreateShader(type)

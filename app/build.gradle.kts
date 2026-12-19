@@ -21,8 +21,8 @@ android {
         applicationId = "com.barmo.vr"
         minSdk = 26      // Android 8.0. The real OS version is detected at runtime.
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "1.0.1"
 
         // The Vivo Y28 5G is arm64. Remove this line if you also want x86 emulator support.
         ndk { abiFilters += listOf("arm64-v8a") }
