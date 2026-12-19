@@ -354,6 +354,7 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
         settings.vrMode = !settings.vrMode
         camera.stop()
         applyModeViews()
+        enterImmersive()
         if (settings.vrMode) {
             if (renderer.surfaceProvider != null) {
                 glView.post { if (resumed && settings.vrMode) startCamera() }
@@ -365,6 +366,12 @@ class MainActivity : AppCompatActivity(), CameraController.Listener, HostActions
     }
 
     override fun recenter() = head.recenter()
+
+    override fun rotateCamera(): Int {
+        val next = (settings.cameraRotation + 90) % 360
+        settings.cameraRotation = next
+        return next
+    }
 
     override fun applyPerformance() {
         wm.setVrMode(settings.vrMode, settings.lowPerformance)

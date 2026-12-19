@@ -20,6 +20,7 @@ class DockContent(ctx: Context, wm: WindowManagerVR, actions: HostActions) : Win
         add("Spaces") { wm.open(WindowType.WORKSPACES) }
         add("Screen") { actions.requestScreenCapture() }
         add("Settings") { wm.open(WindowType.SETTINGS) }
+        add("Cam ↻") { actions.rotateCamera() }
         add("Recenter") { actions.recenter() }
         add("VR/2D") { actions.toggleVr() }
     }

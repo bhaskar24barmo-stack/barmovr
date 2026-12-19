@@ -102,12 +102,8 @@ class VrRenderer(
 
     fun invalidateProvider() { surfaceProvider = null }
 
-    /** Effective rotation: only apply CameraX rotationDegrees when stm swaps X/Y, plus manual offset. */
-    fun effectiveCamRotation(): Int {
-        val stmSwapsXY = gotFrame && kotlin.math.abs(stm[0]) < 0.5f
-        val auto = if (stmSwapsXY) autoCamRotDeg else 0
-        return (((auto + settings.cameraRotation) % 360) + 360) % 360
-    }
+    /** Effective rotation: CameraX transform info + manual user offset (0/90/180/270). */
+    fun effectiveCamRotation(): Int = (((autoCamRotDeg + settings.cameraRotation) % 360) + 360) % 360
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         surfaceProvider = null

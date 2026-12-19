@@ -17,6 +17,7 @@ abstract class WindowContent {
 interface HostActions {
     fun toggleVr()
     fun recenter()
+    fun rotateCamera(): Int
     fun applyPerformance()
     fun applyHandTracking()
     fun retryCamera()
