@@ -1,0 +1,6 @@
+-keep class com.google.mediapipe.** { *; }
+-dontwarn com.google.mediapipe.**
+-dontwarn com.google.auto.value.**
+-dontwarn javax.annotation.**
+-keep class com.google.protobuf.** { *; }
+-dontwarn com.google.protobuf.**

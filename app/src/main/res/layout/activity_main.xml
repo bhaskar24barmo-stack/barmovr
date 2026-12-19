@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/black"
+    android:keepScreenOn="true">
+
+    <!-- 2D desktop mode: camera passthrough -->
+    <androidx.camera.view.PreviewView
+        android:id="@+id/previewView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- VR stereo mode: OpenGL ES renders camera + panels twice (left/right eye) -->
+    <android.opengl.GLSurfaceView
+        android:id="@+id/glView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <!-- Virtual windows live here (visible in 2D mode, rendered to textures in VR mode) -->
+    <FrameLayout
+        android:id="@+id/windowHost"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Catches phone touches in VR mode -->
+    <View
+        android:id="@+id/vrTouchLayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <!-- Hand cursor in 2D mode -->
+    <View
+        android:id="@+id/cursorView"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:background="@drawable/cursor_bg"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/hud"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="8dp"
+        android:background="@drawable/panel_bg"
+        android:padding="6dp"
+        android:textColor="@color/barmo_text"
+        android:textSize="11sp" />
+
+    <LinearLayout
+        android:id="@+id/permissionPanel"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="@drawable/panel_bg"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:padding="24dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/permissionMessage"
+            android:layout_width="360dp"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:text="@string/permission_needed"
+            android:textColor="@color/barmo_text"
+            android:textSize="16sp" />
+
+        <Button
+            android:id="@+id/permissionButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/grant_permission" />
+    </LinearLayout>
+</FrameLayout>

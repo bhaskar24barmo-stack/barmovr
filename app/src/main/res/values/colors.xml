@@ -1,0 +1,6 @@
+<resources>
+    <color name="barmo_panel">#B3101820</color>
+    <color name="barmo_accent">#4FC3F7</color>
+    <color name="barmo_text">#FFFFFF</color>
+    <color name="barmo_launcher_bg">#101820</color>
+</resources>

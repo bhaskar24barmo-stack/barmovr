@@ -1,0 +1,393 @@
+package com.barmo.vr.rendering
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.SurfaceTexture
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.opengl.GLUtils
+import android.opengl.Matrix
+import android.os.Handler
+import android.os.Looper
+import android.view.Surface
+import androidx.camera.core.Preview
+import androidx.core.content.ContextCompat
+import com.barmo.vr.gestures.CursorState
+import com.barmo.vr.settings.BarmoSettings
+import com.barmo.vr.tracking.HeadTracker
+import com.barmo.vr.windows.WindowManagerVR
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+
+/**
+ * Stereoscopic renderer. Each frame, for the left and right eye it draws:
+ *   1. the camera passthrough (full-eye quad),
+ *   2. every virtual window as a textured panel placed in 3D around the user,
+ *   3. a cursor,
+ * then applies barrel distortion to compensate for simple plastic VR lenses.
+ */
+class VrRenderer(
+    private val ctx: Context,
+    private val wm: WindowManagerVR,
+    private val head: HeadTracker,
+    private val settings: BarmoSettings,
+    private val cursor: CursorState,
+    private val onSurface: () -> Unit,
+    private val onFirstFrame: () -> Unit,
+) : GLSurfaceView.Renderer {
+
+    @Volatile var surfaceProvider: Preview.SurfaceProvider? = null
+        private set
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val frameAvailable = AtomicBoolean(false)
+    private var surfaceTexture: SurfaceTexture? = null
+    @Volatile private var camW = 1280
+    @Volatile private var camH = 720
+    private var gotFrame = false
+
+    private lateinit var oesProg: GlProgram
+    private lateinit var texProg: GlProgram
+    private lateinit var distProg: GlProgram
+    private lateinit var quad: FloatBuffer
+    private var oesTex = 0
+    private var cursorTex = 0
+    private var fbo = 0
+    private var fboTex = 0
+    private var width = 1
+    private var height = 1
+    private var eyeW = 1
+
+    private val panelTex = HashMap<Int, Int>()
+    private val stm = FloatArray(16)
+    private val bgTexMat = FloatArray(16)
+    private val flipV = FloatArray(16)
+    private val ident = FloatArray(16)
+    private val proj = FloatArray(16)
+    private val headView = FloatArray(16)
+    private val eyeView = FloatArray(16)
+    private val tmp = FloatArray(16)
+    private val tmp2 = FloatArray(16)
+    private val model = FloatArray(16)
+    private val mvp = FloatArray(16)
+    private val white = floatArrayOf(1f, 1f, 1f, 1f)
+    private val tint = FloatArray(4)
+    private val dir3 = FloatArray(3)
+
+    fun invalidateProvider() { surfaceProvider = null }
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        surfaceProvider = null
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+
+        oesProg = GlProgram(VERT, FRAG_OES)
+        texProg = GlProgram(VERT, FRAG_2D)
+        distProg = GlProgram(VERT, FRAG_DIST)
+
+        val data = floatArrayOf(
+            -0.5f, -0.5f, 0f, 0f,
+            0.5f, -0.5f, 1f, 0f,
+            -0.5f, 0.5f, 0f, 1f,
+            0.5f, 0.5f, 1f, 1f,
+        )
+        quad = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(data); position(0) }
+
+        Matrix.setIdentityM(ident, 0)
+        Matrix.setIdentityM(flipV, 0)
+        flipV[5] = -1f; flipV[13] = 1f
+
+        // Camera external texture
+        val t = IntArray(1)
+        GLES20.glGenTextures(1, t, 0)
+        oesTex = t[0]
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+        // Cursor ring texture
+        val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 8f; color = 0xFFFFFFFF.toInt() }
+        c.drawCircle(32f, 32f, 24f, p)
+        p.style = Paint.Style.FILL
+        c.drawCircle(32f, 32f, 6f, p)
+        cursorTex = newTexture(bmp)
+        bmp.recycle()
+
+        panelTex.clear()
+        fbo = 0; fboTex = 0
+
+        val st = SurfaceTexture(oesTex)
+        surfaceTexture = st
+        gotFrame = false
+        st.setOnFrameAvailableListener { frameAvailable.set(true) }
+        surfaceProvider = Preview.SurfaceProvider { request ->
+            if (surfaceTexture !== st) {
+                request.willNotProvideSurface()
+                return@SurfaceProvider
+            }
+            val size = request.resolution
+            camW = size.width
+            camH = size.height
+            st.setDefaultBufferSize(size.width, size.height)
+            val surface = Surface(st)
+            request.provideSurface(surface, ContextCompat.getMainExecutor(ctx)) { surface.release() }
+        }
+        mainHandler.post(onSurface)
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
+        width = w
+        height = h
+        eyeW = w / 2
+        VrParams.eyeAspect = eyeW.toFloat() / h
+        Matrix.perspectiveM(proj, 0, VrParams.FOV_Y, VrParams.eyeAspect, 0.1f, 50f)
+
+        val t = IntArray(1)
+        GLES20.glGenTextures(1, t, 0)
+        fboTex = t[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fboTex)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, eyeW, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        setTexParams(GLES20.GL_TEXTURE_2D)
+        val f = IntArray(1)
+        GLES20.glGenFramebuffers(1, f, 0)
+        fbo = f[0]
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, fboTex, 0)
+        if (GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) != GLES20.GL_FRAMEBUFFER_COMPLETE) fbo = 0
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        val st = surfaceTexture
+        if (st != null && frameAvailable.getAndSet(false)) {
+            try {
+                st.updateTexImage()
+                st.getTransformMatrix(stm)
+                if (!gotFrame) { gotFrame = true; mainHandler.post(onFirstFrame) }
+            } catch (_: Exception) { /* surface torn down during mode switch */ }
+        }
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glViewport(0, 0, width, height)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+
+        buildBackgroundMatrix()
+        head.viewMatrix(headView)
+        val k = settings.lensK
+        val useFbo = k > 0.005f && fbo != 0
+        val ipd = settings.ipdMm / 1000f
+
+        for (eye in 0..1) {
+            val ex = if (eye == 0) -ipd / 2f else ipd / 2f
+            Matrix.setIdentityM(tmp, 0)
+            Matrix.translateM(tmp, 0, -ex, 0f, 0f)         // tmp = eye translation only (used for head-locked cursor)
+            Matrix.multiplyMM(eyeView, 0, tmp, 0, headView, 0)
+
+            if (useFbo) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
+                GLES20.glViewport(0, 0, eyeW, height)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            } else {
+                GLES20.glViewport(eye * eyeW, 0, eyeW, height)
+            }
+
+            drawScene()
+
+            if (useFbo) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                GLES20.glViewport(eye * eyeW, 0, eyeW, height)
+                GLES20.glDisable(GLES20.GL_BLEND)
+                Matrix.setIdentityM(mvp, 0)
+                Matrix.scaleM(mvp, 0, 2f, 2f, 1f)
+                GLES20.glUseProgram(distProg.id)
+                GLES20.glUniform1f(distProg.uK, k)
+                drawQuad(distProg, GLES20.GL_TEXTURE_2D, fboTex, mvp, ident, null)
+            }
+        }
+        cleanupTextures()
+    }
+
+    private fun drawScene() {
+        // Background
+        GLES20.glDisable(GLES20.GL_BLEND)
+        Matrix.setIdentityM(mvp, 0)
+        Matrix.scaleM(mvp, 0, 2f, 2f, 1f)
+        drawQuad(oesProg, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex, mvp, bgTexMat, null)
+
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+
+        // Panels
+        val dist = settings.distanceM
+        val scale = settings.sizeScale
+        for (w in wm.windows) {
+            if (!w.visible) continue
+            val tex = textureFor(w)
+            Matrix.setIdentityM(model, 0)
+            Matrix.rotateM(model, 0, -w.yaw, 0f, 1f, 0f)
+            Matrix.rotateM(model, 0, w.pitch, 1f, 0f, 0f)
+            Matrix.translateM(model, 0, 0f, 0f, -dist)
+            Matrix.scaleM(model, 0, VrParams.widthM(w, dist, scale), VrParams.heightM(w, dist, scale), 1f)
+            Matrix.multiplyMM(tmp2, 0, eyeView, 0, model, 0)
+            Matrix.multiplyMM(mvp, 0, proj, 0, tmp2, 0)
+            drawQuad(texProg, GLES20.GL_TEXTURE_2D, tex, mvp, flipV, white)
+        }
+
+        // Cursor (head-locked: eye offset only, no head rotation)
+        if (cursor.visible) {
+            VrParams.dirHead(cursor.ndcX, cursor.ndcY, dir3)
+            val t = cursor.dist
+            val size = 0.05f * t
+            val eyeX = tmp[12] // eye translation set in onDrawFrame for this eye
+            Matrix.setIdentityM(tmp2, 0)
+            Matrix.translateM(tmp2, 0, eyeX, 0f, 0f)
+            Matrix.setIdentityM(model, 0)
+            Matrix.translateM(model, 0, dir3[0] * t, dir3[1] * t, dir3[2] * t)
+            Matrix.scaleM(model, 0, size, size, 1f)
+            Matrix.multiplyMM(mvp, 0, tmp2, 0, model, 0)
+            Matrix.multiplyMM(tmp2, 0, proj, 0, mvp, 0)
+            val p = cursor.progress
+            when {
+                cursor.pressed -> { tint[0] = 1f; tint[1] = 0.9f; tint[2] = 0.3f }
+                else -> { tint[0] = 0.31f + (0.3f - 0.31f) * p; tint[1] = 0.76f + (1f - 0.76f) * p; tint[2] = 0.97f + (0.4f - 0.97f) * p }
+            }
+            tint[3] = 1f
+            drawQuad(texProg, GLES20.GL_TEXTURE_2D, cursorTex, tmp2, flipV, tint)
+        }
+    }
+
+    private fun drawQuad(prog: GlProgram, target: Int, tex: Int, mvpM: FloatArray, texM: FloatArray, tintV: FloatArray?) {
+        GLES20.glUseProgram(prog.id)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(target, tex)
+        GLES20.glUniform1i(prog.uTex, 0)
+        GLES20.glUniformMatrix4fv(prog.uMvp, 1, false, mvpM, 0)
+        GLES20.glUniformMatrix4fv(prog.uTexMat, 1, false, texM, 0)
+        if (prog.uTint >= 0 && tintV != null) GLES20.glUniform4fv(prog.uTint, 1, tintV, 0)
+        quad.position(0)
+        GLES20.glVertexAttribPointer(prog.aPos, 2, GLES20.GL_FLOAT, false, 16, quad)
+        GLES20.glEnableVertexAttribArray(prog.aPos)
+        quad.position(2)
+        GLES20.glVertexAttribPointer(prog.aUv, 2, GLES20.GL_FLOAT, false, 16, quad)
+        GLES20.glEnableVertexAttribArray(prog.aUv)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    /** Fill-crop the camera image into the eye viewport, with the user's camera-rotation setting. */
+    private fun buildBackgroundMatrix() {
+        val rot = settings.cameraRotation
+        val camAspect = if (rot % 180 == 0) camW.toFloat() / camH else camH.toFloat() / camW
+        val vpAspect = eyeW.toFloat() / height
+        var sx = 1f
+        var sy = 1f
+        if (camAspect > vpAspect) sx = vpAspect / camAspect else sy = camAspect / vpAspect
+        Matrix.setIdentityM(tmp, 0)
+        Matrix.translateM(tmp, 0, 0.5f, 0.5f, 0f)
+        Matrix.rotateM(tmp, 0, rot.toFloat(), 0f, 0f, 1f)
+        Matrix.scaleM(tmp, 0, sx, sy, 1f)
+        Matrix.translateM(tmp, 0, -0.5f, -0.5f, 0f)
+        if (!gotFrame) Matrix.setIdentityM(stm, 0)
+        Matrix.multiplyMM(bgTexMat, 0, stm, 0, tmp, 0)
+    }
+
+    private fun textureFor(w: com.barmo.vr.windows.VrWindow): Int {
+        var tex = panelTex[w.id]
+        if (tex == null) {
+            val t = IntArray(1)
+            GLES20.glGenTextures(1, t, 0)
+            tex = t[0]
+            panelTex[w.id] = tex
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+            setTexParams(GLES20.GL_TEXTURE_2D)
+            synchronized(w.bitmapLock) { GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, w.bitmap, 0) }
+            w.dirty.set(false)
+        } else if (w.dirty.getAndSet(false)) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+            synchronized(w.bitmapLock) { GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, w.bitmap) }
+        }
+        return tex
+    }
+
+    private fun cleanupTextures() {
+        if (panelTex.isEmpty()) return
+        val live = wm.windows.map { it.id }.toSet()
+        for (id in panelTex.keys.toList()) {
+            if (id !in live) {
+                GLES20.glDeleteTextures(1, intArrayOf(panelTex.remove(id)!!), 0)
+            }
+        }
+    }
+
+    private fun newTexture(bmp: Bitmap): Int {
+        val t = IntArray(1)
+        GLES20.glGenTextures(1, t, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t[0])
+        setTexParams(GLES20.GL_TEXTURE_2D)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        return t[0]
+    }
+
+    private fun setTexParams(target: Int) {
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+    }
+
+    companion object {
+        private const val VERT = """
+            uniform mat4 uMvp;
+            uniform mat4 uTexMat;
+            attribute vec2 aPos;
+            attribute vec2 aUv;
+            varying vec2 vUv;
+            void main() {
+                gl_Position = uMvp * vec4(aPos, 0.0, 1.0);
+                vUv = (uTexMat * vec4(aUv, 0.0, 1.0)).xy;
+            }
+        """
+        private const val FRAG_OES = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            varying vec2 vUv;
+            uniform samplerExternalOES uTex;
+            void main() { gl_FragColor = texture2D(uTex, vUv); }
+        """
+        private const val FRAG_2D = """
+            precision mediump float;
+            varying vec2 vUv;
+            uniform sampler2D uTex;
+            uniform vec4 uTint;
+            void main() { gl_FragColor = texture2D(uTex, vUv) * uTint; }
+        """
+        // Barrel distortion: pre-compensates the pincushion stretch of simple plastic lenses.
+        private const val FRAG_DIST = """
+            precision mediump float;
+            varying vec2 vUv;
+            uniform sampler2D uTex;
+            uniform float uK;
+            void main() {
+                vec2 p = vUv * 2.0 - 1.0;
+                float r2 = dot(p, p);
+                vec2 q = p * (1.0 + uK * r2);
+                if (abs(q.x) > 1.0 || abs(q.y) > 1.0) {
+                    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+                } else {
+                    gl_FragColor = texture2D(uTex, q * 0.5 + 0.5);
+                }
+            }
+        """
+    }
+}
