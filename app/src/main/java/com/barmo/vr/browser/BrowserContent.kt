@@ -58,6 +58,7 @@ class BrowserContent(private val ctx: Context, startUrl: String) : WindowContent
             }
         }
         bar.addView(uaBtn, Ui.lp(Ui.WRAP, 56, 0f, 2))
+        bar.addView(Ui.button(ctx, "✉", 22f) { sendToEmail(web?.url ?: urlEdit.text.toString(), web?.title) }, Ui.lp(Ui.WRAP, 56, 0f, 2))
         bar.addView(Ui.button(ctx, "↗", 24f) { openExternal(web?.url ?: urlEdit.text.toString()) }, Ui.lp(Ui.WRAP, 56, 0f, 2))
         root.addView(bar, Ui.lp(Ui.MATCH, Ui.WRAP))
         root.addView(progress, Ui.lp(Ui.MATCH, 8))
@@ -77,6 +78,7 @@ class BrowserContent(private val ctx: Context, startUrl: String) : WindowContent
     }
 
     private fun configure(w: WebView) {
+        w.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         w.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -86,6 +88,8 @@ class BrowserContent(private val ctx: Context, startUrl: String) : WindowContent
             builtInZoomControls = true
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
         try {
@@ -134,11 +138,15 @@ class BrowserContent(private val ctx: Context, startUrl: String) : WindowContent
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) {
-                    showStatus("This site couldn't load here (${error.description}). Tap ↗ to open it in your browser.")
+                if (request.isForMainFrame && error.errorCode != ERROR_HOST_LOOKUP && error.errorCode != -1) {
+                    // Ignore aborted sub-navigations during continuous YouTube video playback.
+                    if (error.errorCode == ERROR_CONNECT || error.errorCode == ERROR_TIMEOUT) {
+                        showStatus("Connection issue (${error.description}). Tap ⟳ to retry or ↗ for browser.")
+                    }
                 }
             }
         }
+        var customView: View? = null
         w.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 progress.progress = newProgress
@@ -146,6 +154,20 @@ class BrowserContent(private val ctx: Context, startUrl: String) : WindowContent
 
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (!title.isNullOrBlank()) onTitle?.invoke(title.take(32))
+            }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) return
+                customView?.let { root.removeView(it) }
+                customView = view
+                w.visibility = View.GONE
+                root.addView(view, root.indexOfChild(w), Ui.lp(Ui.MATCH, 0, 1f))
+            }
+
+            override fun onHideCustomView() {
+                customView?.let { root.removeView(it) }
+                customView = null
+                w.visibility = View.VISIBLE
             }
         }
     }
@@ -176,6 +198,22 @@ class BrowserContent(private val ctx: Context, startUrl: String) : WindowContent
         w.loadUrl(url)
     }
 
+    private fun sendToEmail(url: String, title: String?) {
+        val target = url.ifBlank { "https://m.youtube.com" }
+        val subject = title?.takeIf { it.isNotBlank() } ?: "Shared from BARMO VR"
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, "$subject\n$target")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            ctx.startActivity(Intent.createChooser(share, "Send to Gmail / Email").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            openExternal("mailto:?subject=${Uri.encode(subject)}&body=${Uri.encode(target)}")
+        }
+    }
+
     private fun openExternal(url: String) {
         if (url.isBlank()) return
         try {
@@ -202,8 +240,9 @@ class BrowserContent(private val ctx: Context, startUrl: String) : WindowContent
         private const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         private val SHORTCUTS = listOf(
+            "▶ YouTube" to "https://m.youtube.com",
+            "✉ Gmail" to "https://mail.google.com",
             "Google" to "https://www.google.com",
-            "YouTube" to "https://m.youtube.com",
             "WhatsApp Web" to "https://web.whatsapp.com",
             "Instagram" to "https://www.instagram.com",
         )

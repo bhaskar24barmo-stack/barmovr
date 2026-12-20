@@ -16,6 +16,8 @@ object Ui {
     val BG_LIGHT = 0xCC1B2B3F.toInt()    // Glass header / button fill
     val ACCENT = 0xFF6AE2FF.toInt()      // Crisp cyan-ice rim
     val ACCENT_SOFT = 0x8858C8F6.toInt()
+    val YT_RED = 0xFFFF3D57.toInt()      // YouTube coral-red accent
+    val YT_BG = 0xCC3B131D.toInt()
     val TEXT = 0xFFFFFFFF.toInt()
     val MUTED = 0xFFB0C4D8.toInt()
     val FIELD = 0xCC09111B.toInt()
@@ -27,13 +29,13 @@ object Ui {
             if (stroke != 0) setStroke(2, stroke)
         }
 
-    fun glassPanel(radius: Float = 20f): GradientDrawable =
+    fun glassPanel(radius: Float = 20f, strokeColor: Int = ACCENT_SOFT): GradientDrawable =
         GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(0xCC16263A.toInt(), 0xB00B1420.toInt()),
+            intArrayOf(0xD4182B42.toInt(), 0xB80A121E.toInt()),
         ).apply {
             cornerRadius = radius
-            setStroke(2, ACCENT_SOFT)
+            setStroke(2, strokeColor)
         }
 
     fun label(ctx: Context, s: String, size: Float = 24f, color: Int = TEXT, bold: Boolean = false): TextView =
@@ -44,13 +46,20 @@ object Ui {
             if (bold) setTypeface(typeface, Typeface.BOLD)
         }
 
-    fun button(ctx: Context, s: String, size: Float = 24f, onClick: () -> Unit): Button =
+    fun button(
+        ctx: Context,
+        s: String,
+        size: Float = 24f,
+        fillColor: Int = BG_LIGHT,
+        strokeColor: Int = ACCENT_SOFT,
+        onClick: () -> Unit,
+    ): Button =
         Button(ctx).apply {
             text = s
             isAllCaps = false
             setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
             setTextColor(TEXT)
-            background = rounded(BG_LIGHT, 14f, ACCENT_SOFT)
+            background = rounded(fillColor, 14f, strokeColor)
             minHeight = 0
             minimumHeight = 0
             minWidth = 0
@@ -58,6 +67,9 @@ object Ui {
             setPadding(18, 8, 18, 8)
             setOnClickListener { onClick() }
         }
+
+    fun button(ctx: Context, s: String, size: Float = 24f, onClick: () -> Unit): Button =
+        button(ctx, s, size, BG_LIGHT, ACCENT_SOFT, onClick)
 
     fun edit(ctx: Context, hint: String): EditText =
         EditText(ctx).apply {

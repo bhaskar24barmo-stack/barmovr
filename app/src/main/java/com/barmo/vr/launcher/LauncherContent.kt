@@ -130,8 +130,9 @@ class LauncherContent(private val ctx: Context, private val services: AppService
 
     companion object {
         private val QUICK = listOf(
-            "WhatsApp" to "com.whatsapp",
             "YouTube" to "com.google.android.youtube",
+            "Gmail" to "com.google.android.gm",
+            "WhatsApp" to "com.whatsapp",
             "Instagram" to "com.instagram.android",
             "Chrome" to "com.android.chrome",
         )

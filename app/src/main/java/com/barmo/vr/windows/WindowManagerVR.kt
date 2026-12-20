@@ -71,23 +71,24 @@ class WindowManagerVR(
         distFactor: Float? = null,
         pinned: Boolean? = null,
     ): VrWindow? {
-        if (type != WindowType.BROWSER) {
+        if (type != WindowType.BROWSER && type != WindowType.YOUTUBE) {
             windows.firstOrNull { it.type == type }?.let { front(it); return it }
         }
         if (windows.size >= MAX_WINDOWS) return null
 
+        val isYt = type == WindowType.YOUTUBE
         val content = createContent(type, arg)
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = Ui.glassPanel(20f)
+            background = Ui.glassPanel(20f, if (isYt) Ui.YT_RED else Ui.ACCENT_SOFT)
         }
         val titleBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(18, 0, 6, 0)
-            background = Ui.rounded(Ui.BG_LIGHT, 20f, Ui.ACCENT_SOFT)
+            background = Ui.rounded(if (isYt) Ui.YT_BG else Ui.BG_LIGHT, 20f, if (isYt) Ui.YT_RED else Ui.ACCENT_SOFT)
         }
-        val titleView = Ui.label(ctx, type.title, 24f, Ui.ACCENT, true).apply { maxLines = 1 }
+        val titleView = Ui.label(ctx, type.title, 24f, if (isYt) Ui.YT_RED else Ui.ACCENT, true).apply { maxLines = 1 }
         titleBar.addView(titleView, LinearLayout.LayoutParams(0, Ui.MATCH, 1f).apply { gravity = Gravity.CENTER_VERTICAL })
 
         var created: VrWindow? = null
@@ -171,8 +172,9 @@ class WindowManagerVR(
             titleView = titleView,
             widthPx = type.w,
             heightPx = type.h,
-            prefersHardwareSurface = (type == WindowType.BROWSER),
+            prefersHardwareSurface = (type == WindowType.BROWSER || type == WindowType.YOUTUBE),
         )
+        if (isYt) win.sizeFactor = 1.18f
         created = win
         content.onTitle = { t -> titleView.text = t }
 
@@ -232,6 +234,7 @@ class WindowManagerVR(
 
     private fun createContent(type: WindowType, arg: String): WindowContent = when (type) {
         WindowType.DOCK -> DockContent(ctx, this, actions)
+        WindowType.YOUTUBE -> BrowserContent(ctx, arg.ifEmpty { "https://m.youtube.com" })
         WindowType.LAUNCHER -> LauncherContent(ctx, services)
         WindowType.BROWSER -> BrowserContent(ctx, arg.ifEmpty { "https://www.google.com" })
         WindowType.KEYBOARD -> KeyboardContent(ctx, this)
@@ -270,6 +273,12 @@ class WindowManagerVR(
         host.alpha = if (on) 0f else 1f
         if (!on) {
             for (w in windows) w.detachHardwareSurface()
+        } else {
+            for (w in windows) {
+                if (w.prefersHardwareSurface && !w.hwActive && w.hwSurface != null) {
+                    w.attachHardwareSurface(w.hwSurface) { updateKeyTarget(it) }
+                }
+            }
         }
         for (w in windows) applyPosition(w)
         handler.removeCallbacks(painter)
